@@ -6,7 +6,7 @@ An [MCP](https://modelcontextprotocol.io) server for the [AdaptixC2](https://git
 
 ## Status
 
-Bootstrap stage: the server starts over stdio with validated configuration and advertises zero tools. Tools are added in follow-up issues.
+The server runs over stdio and exposes read-only tools for listing agents, completed tasks, listeners, credentials (masked by default), targets, tunnels, services, downloads and screenshots. Action and mutation tools are added in follow-up issues.
 
 ## Requirements
 
@@ -31,7 +31,7 @@ set -a; . ./.env; set +a
 npx @modelcontextprotocol/inspector ./bin/adaptix-mcp
 ```
 
-The Inspector should connect, report the server name `adaptix-mcp` and its version, and list zero tools at this stage.
+The Inspector should connect, report the server name `adaptix-mcp` and its version, and list the read-only tools: `adaptix_list_agents`, `adaptix_get_agent_tasks`, `adaptix_list_listeners`, `adaptix_list_credentials`, `adaptix_list_targets`, `adaptix_list_tunnels`, `adaptix_list_services`, `adaptix_list_downloads` and `adaptix_list_screenshots`.
 
 ## Configuration
 
