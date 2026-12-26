@@ -2,12 +2,7 @@ package mcpserver
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -22,7 +17,7 @@ func TestCancelDeleteTasksTools(t *testing.T) {
 		fake := &fakeAPI{}
 		tl := testTools(fake, config.Config{})
 		ctx := context.Background()
-		bad := []taskIDsInput{
+		bad := []taskActionInput{
 			{AgentID: "  ", TaskIDs: []string{"t1"}},
 			{AgentID: "agent-1", TaskIDs: nil},
 			{AgentID: "agent-1", TaskIDs: []string{}},
@@ -46,11 +41,11 @@ func TestCancelDeleteTasksTools(t *testing.T) {
 		tl := testTools(fake, config.Config{})
 		ctx := context.Background()
 
-		res, out, err := tl.cancelTasks(ctx, nil, taskIDsInput{AgentID: " agent-1 ", TaskIDs: []string{" t1 ", "t2"}})
+		res, out, err := tl.cancelTasks(ctx, nil, taskActionInput{AgentID: " agent-1 ", TaskIDs: []string{" t1 ", "t2"}})
 		if err != nil {
 			t.Fatalf("cancelTasks() error = %v", err)
 		}
-		if out.AgentID != "agent-1" || out.Action != "canceled" || strings.Join(out.TaskIDs, ",") != "t1,t2" {
+		if out.AgentID != "agent-1" || out.Action != taskActionCanceled || strings.Join(out.TaskIDs, ",") != "t1,t2" {
 			t.Errorf("cancel output = %+v", out)
 		}
 		if len(fake.cancelCalls) != 1 || fake.cancelCalls[0].agentID != "agent-1" ||
@@ -61,11 +56,11 @@ func TestCancelDeleteTasksTools(t *testing.T) {
 			t.Errorf("cancel text = %q", text)
 		}
 
-		res, out, err = tl.deleteTasks(ctx, nil, taskIDsInput{AgentID: "agent-1", TaskIDs: []string{"t3"}})
+		res, out, err = tl.deleteTasks(ctx, nil, taskActionInput{AgentID: "agent-1", TaskIDs: []string{"t3"}})
 		if err != nil {
 			t.Fatalf("deleteTasks() error = %v", err)
 		}
-		if out.Action != "deleted" || strings.Join(out.TaskIDs, ",") != "t3" {
+		if out.Action != taskActionDeleted || strings.Join(out.TaskIDs, ",") != "t3" {
 			t.Errorf("delete output = %+v", out)
 		}
 		if len(fake.deleteCalls) != 1 || fake.deleteCalls[0].agentID != "agent-1" ||
@@ -77,18 +72,40 @@ func TestCancelDeleteTasksTools(t *testing.T) {
 		}
 	})
 
-	t.Run("partial failures returned as errors", func(t *testing.T) {
-		cancelMsg := "1. task t1 in process\n2. task t2 not found\n"
+	t.Run("partial failures map to task ids", func(t *testing.T) {
+		cancelMsg := "1. task t2 in process\n2. task t3 not found\n"
 		fake := &fakeAPI{cancelErr: &adaptix.APIError{Message: cancelMsg}}
 		tl := testTools(fake, config.Config{})
-		res, out, err := tl.cancelTasks(context.Background(), nil, taskIDsInput{AgentID: "agent-1", TaskIDs: []string{"t1", "t2"}})
+		res, out, err := tl.cancelTasks(context.Background(), nil, taskActionInput{AgentID: "agent-1", TaskIDs: []string{"t1", "t2", "t3"}})
 		if err == nil || !errors.Is(err, adaptix.ErrAPI) {
 			t.Fatalf("cancelTasks() error = %v, want ErrAPI", err)
+		}
+		var apiErr *adaptix.APIError
+		if !errors.As(err, &apiErr) || apiErr.Message != cancelMsg {
+			t.Errorf("errors.As(*APIError) = %#v, want original server message", apiErr)
 		}
 		if res != nil || out.AgentID != "" || out.Action != "" || len(out.TaskIDs) != 0 {
 			t.Errorf("error result should be empty: res=%v out=%+v", res, out)
 		}
-		for _, want := range []string{"task t1 in process", "task t2 not found"} {
+		var actionErr *taskActionError
+		if !errors.As(err, &actionErr) {
+			t.Fatalf("error type = %T, want *taskActionError", err)
+		}
+		if got := strings.Join(actionErr.FailedTaskIDs, ","); got != "t2,t3" {
+			t.Errorf("failed task ids = %q, want t2,t3", got)
+		}
+		if got := strings.Join(actionErr.SucceededTaskIDs, ","); got != "t1" {
+			t.Errorf("succeeded task ids = %q, want t1", got)
+		}
+		if len(actionErr.UnresolvedTaskIDs) != 0 {
+			t.Errorf("unresolved task ids = %v, want none", actionErr.UnresolvedTaskIDs)
+		}
+		if len(actionErr.Failures) != 2 || actionErr.Failures[0].TaskID != "t2" ||
+			actionErr.Failures[0].Message != "task t2 in process" ||
+			actionErr.Failures[1].TaskID != "t3" || actionErr.Failures[1].Message != "task t3 not found" {
+			t.Errorf("failures = %+v", actionErr.Failures)
+		}
+		for _, want := range []string{"task t2 in process", "task t3 not found", `"failed_task_ids":["t2","t3"]`, `"succeeded_task_ids":["t1"]`} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("cancel error %q missing %q", err.Error(), want)
 			}
@@ -96,7 +113,7 @@ func TestCancelDeleteTasksTools(t *testing.T) {
 
 		// Delete partial failure surfaced as an MCP tool error through a real
 		// scripted client session.
-		deleteMsg := "1. task t3 in process\n2. task t4 not found\n"
+		deleteMsg := "1. task t4 in process\n"
 		fakeDelete := &fakeAPI{deleteErr: &adaptix.APIError{Message: deleteMsg}}
 		srv, err := New(fakeDelete, config.Config{}, "test")
 		if err != nil {
@@ -117,225 +134,61 @@ func TestCancelDeleteTasksTools(t *testing.T) {
 			t.Fatalf("CallTool() IsError = false, want true")
 		}
 		text := resultText(t, callRes)
-		for _, want := range []string{"task t3 in process", "task t4 not found"} {
+		for _, want := range []string{"task t4 in process", `"failed_task_ids":["t4"]`, `"succeeded_task_ids":["t3"]`} {
 			if !strings.Contains(text, want) {
 				t.Errorf("delete tool error %q missing %q", text, want)
 			}
 		}
 	})
-}
 
-func TestGenerateAgentWritesFile(t *testing.T) {
-	content := []byte{0x7f, 'E', 'L', 'F', 0x00, 0x02, 0x03, 0xff, 'S', 'E', 'C', 'R', 'E', 'T'}
-	fake := &fakeAPI{generateResult: &adaptix.GeneratedAgent{Filename: "beacon_linux.bin", Content: content}}
-	base := t.TempDir()
-	outDir := filepath.Join(base, "out")
-	tl := testTools(fake, config.Config{OutputDir: outDir})
-
-	res, out, err := tl.generateAgent(context.Background(), nil, generateAgentInput{
-		AgentName:     " beacon ",
-		ListenerNames: []string{" http1 ", "tcp1"},
-		Config:        `{"some":"config"}`,
-	})
-	if err != nil {
-		t.Fatalf("generateAgent() error = %v", err)
-	}
-
-	if len(fake.generateCalls) != 1 {
-		t.Fatalf("generate API calls = %d, want 1", len(fake.generateCalls))
-	}
-	call := fake.generateCalls[0]
-	if call.agentName != "beacon" || strings.Join(call.listenerNames, ",") != "http1,tcp1" || call.config != `{"some":"config"}` {
-		t.Errorf("GenerateAgent call = %+v", call)
-	}
-
-	sum := sha256.Sum256(content)
-	wantHash := hex.EncodeToString(sum[:])
-	wantPath := filepath.Join(outDir, "beacon_linux.bin")
-	if out.Filename != "beacon_linux.bin" || out.Size != len(content) || out.SHA256 != wantHash || out.Path != wantPath {
-		t.Errorf("output = %+v, want path=%q size=%d sha256=%s", out, wantPath, len(content), wantHash)
-	}
-
-	gotBytes, err := os.ReadFile(wantPath)
-	if err != nil {
-		t.Fatalf("read generated file: %v", err)
-	}
-	if string(gotBytes) != string(content) {
-		t.Errorf("file bytes = %v, want %v", gotBytes, content)
-	}
-
-	fileInfo, err := os.Stat(wantPath)
-	if err != nil {
-		t.Fatalf("stat generated file: %v", err)
-	}
-	if perm := fileInfo.Mode().Perm(); perm != 0o600 {
-		t.Errorf("file mode = %o, want 600", perm)
-	}
-	dirInfo, err := os.Stat(outDir)
-	if err != nil {
-		t.Fatalf("stat output dir: %v", err)
-	}
-	if perm := dirInfo.Mode().Perm(); perm != 0o700 {
-		t.Errorf("output dir mode = %o, want 700", perm)
-	}
-	entries, err := os.ReadDir(outDir)
-	if err != nil {
-		t.Fatalf("read output dir: %v", err)
-	}
-	if len(entries) != 1 || entries[0].Name() != "beacon_linux.bin" {
-		t.Errorf("output dir entries = %v, want only beacon_linux.bin (no leftover temp files)", entries)
-	}
-
-	text := resultText(t, res)
-	for _, want := range []string{wantPath, wantHash, `"filename":"beacon_linux.bin"`} {
-		if !strings.Contains(text, want) {
-			t.Errorf("result text %q missing %q", text, want)
+	t.Run("all failed generic errors map positionally", func(t *testing.T) {
+		fake := &fakeAPI{cancelErr: &adaptix.APIError{Message: "1. agent agent-1 not found\n2. agent agent-1 not found\n"}}
+		tl := testTools(fake, config.Config{})
+		_, _, err := tl.cancelTasks(context.Background(), nil, taskActionInput{AgentID: "agent-1", TaskIDs: []string{"t1", "t2"}})
+		var actionErr *taskActionError
+		if !errors.As(err, &actionErr) {
+			t.Fatalf("error = %v, want *taskActionError", err)
 		}
-	}
-	b64 := base64.StdEncoding.EncodeToString(content)
-	for _, leak := range []string{b64, string(content), "SECRET"} {
-		if strings.Contains(text, leak) {
-			t.Errorf("result text leaks binary payload %q: %s", leak, text)
+		if got := strings.Join(actionErr.FailedTaskIDs, ","); got != "t1,t2" {
+			t.Errorf("failed task ids = %q, want t1,t2", got)
 		}
-	}
-
-	// Generating again replaces the existing file atomically with 0600 perms
-	// even when the old file had looser permissions.
-	if err := os.Chmod(wantPath, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	newContent := []byte("NEW-BINARY-CONTENT")
-	fake.generateResult = &adaptix.GeneratedAgent{Filename: "beacon_linux.bin", Content: newContent}
-	_, out2, err := tl.generateAgent(context.Background(), nil, generateAgentInput{
-		AgentName:     "beacon",
-		ListenerNames: []string{"http1"},
-	})
-	if err != nil {
-		t.Fatalf("second generateAgent() error = %v", err)
-	}
-	newSum := sha256.Sum256(newContent)
-	if out2.SHA256 != hex.EncodeToString(newSum[:]) || out2.Size != len(newContent) {
-		t.Errorf("second output = %+v", out2)
-	}
-	gotBytes, err = os.ReadFile(wantPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(gotBytes) != string(newContent) {
-		t.Errorf("file bytes after overwrite = %q, want %q", gotBytes, newContent)
-	}
-	fileInfo, err = os.Stat(wantPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if perm := fileInfo.Mode().Perm(); perm != 0o600 {
-		t.Errorf("file mode after overwrite = %o, want 600", perm)
-	}
-}
-
-func TestGenerateAgentRejectsUnsafeFilenames(t *testing.T) {
-	names := []string{
-		"",
-		"   ",
-		".",
-		"..",
-		"../../evil",
-		"/etc/passwd",
-		`..\evil`,
-		`sub\dir\agent.bin`,
-		"sub/dir/agent.bin",
-		"bad\x00name",
-		"bad\nname",
-	}
-	for _, name := range names {
-		t.Run(name, func(t *testing.T) {
-			base := t.TempDir()
-			outDir := filepath.Join(base, "out")
-			fake := &fakeAPI{generateResult: &adaptix.GeneratedAgent{Filename: name, Content: []byte("binary")}}
-			tl := testTools(fake, config.Config{OutputDir: outDir})
-
-			res, out, err := tl.generateAgent(context.Background(), nil, generateAgentInput{
-				AgentName:     "beacon",
-				ListenerNames: []string{"http1"},
-			})
-			if err == nil || !strings.Contains(err.Error(), "unsafe generated agent filename") {
-				t.Fatalf("generateAgent(%q) error = %v, want unsafe filename error", name, err)
-			}
-			if res != nil || out != (generateAgentOutput{}) {
-				t.Errorf("unsafe filename returned result: res=%v out=%+v", res, out)
-			}
-			if _, statErr := os.Stat(outDir); !os.IsNotExist(statErr) {
-				t.Errorf("output dir was created for unsafe filename %q (stat err=%v)", name, statErr)
-			}
-			if _, statErr := os.Stat(filepath.Join(base, "evil")); !os.IsNotExist(statErr) {
-				t.Errorf("file escaped output dir for filename %q", name)
-			}
-		})
-	}
-}
-
-func TestGenerateAgentErrors(t *testing.T) {
-	t.Run("empty or missing agent content", func(t *testing.T) {
-		for _, result := range []*adaptix.GeneratedAgent{
-			nil,
-			{Filename: "agent.bin", Content: nil},
-			{Filename: "agent.bin", Content: []byte{}},
-		} {
-			outDir := filepath.Join(t.TempDir(), "out")
-			fake := &fakeAPI{generateResult: result}
-			tl := testTools(fake, config.Config{OutputDir: outDir})
-			_, _, err := tl.generateAgent(context.Background(), nil, generateAgentInput{
-				AgentName:     "beacon",
-				ListenerNames: []string{"http1"},
-			})
-			if err == nil || !strings.Contains(err.Error(), "empty agent binary") {
-				t.Errorf("generateAgent(%+v) error = %v, want empty agent binary error", result, err)
-			}
-			if _, statErr := os.Stat(outDir); !os.IsNotExist(statErr) {
-				t.Errorf("output dir created despite empty binary")
-			}
+		if len(actionErr.SucceededTaskIDs) != 0 || len(actionErr.UnresolvedTaskIDs) != 0 {
+			t.Errorf("succeeded=%v unresolved=%v, want both empty", actionErr.SucceededTaskIDs, actionErr.UnresolvedTaskIDs)
 		}
 	})
 
-	t.Run("API error propagates", func(t *testing.T) {
-		outDir := filepath.Join(t.TempDir(), "out")
-		fake := &fakeAPI{generateErr: &adaptix.APIError{Message: "agent builder not found"}}
-		tl := testTools(fake, config.Config{OutputDir: outDir})
-		_, _, err := tl.generateAgent(context.Background(), nil, generateAgentInput{
-			AgentName:     "beacon",
-			ListenerNames: []string{"http1"},
-		})
-		if !errors.Is(err, adaptix.ErrAPI) || !strings.Contains(err.Error(), "agent builder not found") {
-			t.Fatalf("error = %v, want ErrAPI with server message", err)
+	t.Run("unattributed failure is reported as unresolved", func(t *testing.T) {
+		fake := &fakeAPI{deleteErr: &adaptix.APIError{Message: "1. permission denied\n"}}
+		tl := testTools(fake, config.Config{})
+		_, _, err := tl.deleteTasks(context.Background(), nil, taskActionInput{AgentID: "agent-1", TaskIDs: []string{"t1", "t2"}})
+		var actionErr *taskActionError
+		if !errors.As(err, &actionErr) {
+			t.Fatalf("error = %v, want *taskActionError", err)
 		}
-		if _, statErr := os.Stat(outDir); !os.IsNotExist(statErr) {
-			t.Errorf("output dir created on API error")
+		if len(actionErr.FailedTaskIDs) != 0 || len(actionErr.SucceededTaskIDs) != 0 {
+			t.Errorf("failed=%v succeeded=%v, want both empty", actionErr.FailedTaskIDs, actionErr.SucceededTaskIDs)
+		}
+		if got := strings.Join(actionErr.UnresolvedTaskIDs, ","); got != "t1,t2" {
+			t.Errorf("unresolved task ids = %q, want t1,t2", got)
+		}
+		if len(actionErr.Failures) != 1 || actionErr.Failures[0].TaskID != "" || actionErr.Failures[0].Message != "permission denied" {
+			t.Errorf("failures = %+v", actionErr.Failures)
 		}
 	})
 
-	t.Run("input validation before API call", func(t *testing.T) {
-		bad := []generateAgentInput{
-			{AgentName: "  ", ListenerNames: []string{"http1"}},
-			{AgentName: "beacon"},
-			{AgentName: "beacon", ListenerNames: []string{}},
-			{AgentName: "beacon", ListenerNames: []string{"http1", "  "}},
+	t.Run("task id matching respects boundaries", func(t *testing.T) {
+		fake := &fakeAPI{deleteErr: &adaptix.APIError{Message: "1. task t10 in process\n"}}
+		tl := testTools(fake, config.Config{})
+		_, _, err := tl.deleteTasks(context.Background(), nil, taskActionInput{AgentID: "agent-1", TaskIDs: []string{"t1", "t10"}})
+		var actionErr *taskActionError
+		if !errors.As(err, &actionErr) {
+			t.Fatalf("error = %v, want *taskActionError", err)
 		}
-		for _, in := range bad {
-			fake := &fakeAPI{}
-			tl := testTools(fake, config.Config{OutputDir: filepath.Join(t.TempDir(), "out")})
-			if _, _, err := tl.generateAgent(context.Background(), nil, in); err == nil {
-				t.Errorf("generateAgent(%+v) error = nil, want validation error", in)
-			}
-			if len(fake.generateCalls) != 0 {
-				t.Errorf("GenerateAgent API called for invalid input %+v", in)
-			}
+		if got := strings.Join(actionErr.FailedTaskIDs, ","); got != "t10" {
+			t.Errorf("failed task ids = %q, want t10", got)
+		}
+		if got := strings.Join(actionErr.SucceededTaskIDs, ","); got != "t1" {
+			t.Errorf("succeeded task ids = %q, want t1", got)
 		}
 	})
-}
-
-func TestNewToolsDefaultOutputDir(t *testing.T) {
-	tl := newTools(&fakeAPI{}, config.Config{})
-	if tl.outputDir != config.DefaultOutputDir {
-		t.Errorf("default outputDir = %q, want %q", tl.outputDir, config.DefaultOutputDir)
-	}
 }

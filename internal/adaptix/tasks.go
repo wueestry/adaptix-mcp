@@ -30,55 +30,91 @@ type generateAgentRequest struct {
 	Config        string   `json:"config"`
 }
 
+type taskActionEndpoint string
+
+const (
+	taskActionCancelEndpoint taskActionEndpoint = "/agent/task/cancel"
+	taskActionDeleteEndpoint taskActionEndpoint = "/agent/task/delete"
+)
+
 // CancelTasks asks the teamserver to cancel the given hosted tasks for an
 // agent (POST /agent/task/cancel). Partial failures are reported by the
 // server as an {"ok":false,"message":"1. ...\n2. ..."} envelope, which is
 // returned as an *APIError preserving the numbered per-task messages.
 func (c *Client) CancelTasks(ctx context.Context, agentID string, taskIDs []string) error {
-	return c.taskAction(ctx, "/agent/task/cancel", agentID, taskIDs)
+	req, err := newAgentTaskRequest(agentID, taskIDs)
+	if err != nil {
+		return err
+	}
+	return c.taskAction(ctx, taskActionCancelEndpoint, req)
 }
 
 // DeleteTasks asks the teamserver to delete the given task records for an
 // agent (POST /agent/task/delete). Partial failures surface like CancelTasks.
 func (c *Client) DeleteTasks(ctx context.Context, agentID string, taskIDs []string) error {
-	return c.taskAction(ctx, "/agent/task/delete", agentID, taskIDs)
+	req, err := newAgentTaskRequest(agentID, taskIDs)
+	if err != nil {
+		return err
+	}
+	return c.taskAction(ctx, taskActionDeleteEndpoint, req)
 }
 
-func (c *Client) taskAction(ctx context.Context, path, agentID string, taskIDs []string) error {
-	if strings.TrimSpace(agentID) == "" {
-		return fmt.Errorf("adaptix: agent_id is required")
+func newAgentTaskRequest(agentID string, taskIDs []string) (AgentTaskRequest, error) {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return AgentTaskRequest{}, fmt.Errorf("adaptix: agent_id is required")
 	}
 	if len(taskIDs) == 0 {
-		return fmt.Errorf("adaptix: at least one task id is required")
+		return AgentTaskRequest{}, fmt.Errorf("adaptix: at least one task id is required")
 	}
-	for _, id := range taskIDs {
-		if strings.TrimSpace(id) == "" {
-			return fmt.Errorf("adaptix: task ids must not be empty")
+	ids := make([]string, 0, len(taskIDs))
+	for i, id := range taskIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return AgentTaskRequest{}, fmt.Errorf("adaptix: task_ids[%d] must not be empty", i)
 		}
+		ids = append(ids, id)
 	}
-	return c.do(ctx, http.MethodPost, path, AgentTaskRequest{AgentID: agentID, TaskIDs: taskIDs}, nil)
+	return AgentTaskRequest{AgentID: agentID, TaskIDs: ids}, nil
+}
+
+func (c *Client) taskAction(ctx context.Context, endpoint taskActionEndpoint, req AgentTaskRequest) error {
+	return c.do(ctx, http.MethodPost, string(endpoint), req, nil)
 }
 
 // GenerateAgent builds an agent binary via POST /agent/generate and decodes
 // the {ok:true,message:"<base64 filename>:<base64 content>"} response. It
-// rejects missing separators, invalid base64, empty filenames and empty
-// binaries without echoing response data in errors.
+// rejects responses without ok:true, missing separators, invalid base64,
+// empty filenames and empty binaries without echoing response data in
+// errors.
 func (c *Client) GenerateAgent(ctx context.Context, agentName string, listenerNames []string, config string) (*GeneratedAgent, error) {
-	if strings.TrimSpace(agentName) == "" {
+	agentName = strings.TrimSpace(agentName)
+	if agentName == "" {
 		return nil, fmt.Errorf("adaptix: agent name is required")
 	}
 	if len(listenerNames) == 0 {
 		return nil, fmt.Errorf("adaptix: at least one listener name is required")
 	}
+	listeners := make([]string, 0, len(listenerNames))
+	for i, name := range listenerNames {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return nil, fmt.Errorf("adaptix: listener_names[%d] must not be empty", i)
+		}
+		listeners = append(listeners, name)
+	}
 
 	req := generateAgentRequest{
 		AgentName:     agentName,
-		ListenerNames: listenerNames,
+		ListenerNames: listeners,
 		Config:        config,
 	}
 	var env Envelope
 	if err := c.do(ctx, http.MethodPost, "/agent/generate", req, &env); err != nil {
 		return nil, err
+	}
+	if !env.OK {
+		return nil, fmt.Errorf("adaptix: malformed agent generate response: missing ok=true")
 	}
 
 	parts := strings.Split(env.Message, ":")

@@ -36,7 +36,7 @@ func TestCancelDeleteTasksRequestShape(t *testing.T) {
 	client := newTestClient(t, srv, cert)
 	ctx := context.Background()
 
-	if err := client.CancelTasks(ctx, "agent-1", []string{"t1", "t2"}); err != nil {
+	if err := client.CancelTasks(ctx, " agent-1 ", []string{" t1 ", "t2"}); err != nil {
 		t.Fatalf("CancelTasks() error = %v", err)
 	}
 	if err := client.DeleteTasks(ctx, "agent-1", []string{"t3"}); err != nil {
@@ -165,7 +165,7 @@ func TestGenerateAgentRequestAndDecode(t *testing.T) {
 	srv, cert := newTLSServer(t, mux)
 	client := newTestClient(t, srv, cert)
 
-	agent, err := client.GenerateAgent(context.Background(), "beacon", []string{"http1", "tcp1"}, `{"some":"config"}`)
+	agent, err := client.GenerateAgent(context.Background(), " beacon ", []string{" http1 ", "tcp1"}, `{"some":"config"}`)
 	if err != nil {
 		t.Fatalf("GenerateAgent() error = %v", err)
 	}
@@ -260,6 +260,16 @@ func TestGenerateAgentRejectsMalformedResponses(t *testing.T) {
 			response:   `{"ok":false,"message":"agent builder not found"}`,
 			wantErrAPI: "agent builder not found",
 		},
+		{
+			name:     "missing ok field",
+			response: `{"message":"` + filenameB64 + `:` + contentB64 + `"}`,
+			wantErr:  "missing ok=true",
+		},
+		{
+			name:     "empty response body",
+			response: ``,
+			wantErr:  "missing ok=true",
+		},
 	}
 
 	for _, tc := range cases {
@@ -312,5 +322,8 @@ func TestGenerateAgentValidation(t *testing.T) {
 	}
 	if _, err := client.GenerateAgent(ctx, "beacon", nil, ""); err == nil {
 		t.Error("empty listener names error = nil, want error")
+	}
+	if _, err := client.GenerateAgent(ctx, "beacon", []string{"http1", "  "}, ""); err == nil {
+		t.Error("blank listener name error = nil, want error")
 	}
 }
