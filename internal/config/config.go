@@ -82,25 +82,56 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 		OutputDir:      DefaultOutputDir,
 	}
 
+	// Parse flags before touching the environment so that -h always works
+	// and so that an explicitly set flag overrides even a malformed env value.
+	fs := newFlagSet(&cfg)
+	if err := fs.Parse(args); err != nil {
+		return Config{}, fmt.Errorf("invalid flags: %w", err)
+	}
+	if fs.NArg() > 0 {
+		return Config{}, fmt.Errorf("unexpected positional arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	set := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+
+	if !set["url"] {
+		if v, ok := env(getenv, "ADAPTIX_URL"); ok {
+			cfg.URL = v
+		}
+	}
+	if !set["user"] {
+		if v, ok := env(getenv, "ADAPTIX_USER"); ok {
+			cfg.User = v
+		}
+	}
+	if !set["pass"] {
+		if v, ok := env(getenv, "ADAPTIX_PASS"); ok {
+			cfg.Pass = v
+		}
+	}
+	if !set["version"] {
+		if v, ok := env(getenv, "ADAPTIX_VERSION"); ok {
+			cfg.Version = v
+		}
+	}
+	if !set["ca"] {
+		if v, ok := env(getenv, "ADAPTIX_CA_CERT"); ok {
+			cfg.CACert = v
+		}
+	}
 	var err error
-	if v, ok := env(getenv, "ADAPTIX_URL"); ok {
-		cfg.URL = strings.TrimSpace(v)
+	if !set["insecure"] {
+		if cfg.InsecureTLS, err = envBool(getenv, "ADAPTIX_INSECURE_TLS", cfg.InsecureTLS); err != nil {
+			return Config{}, err
+		}
 	}
-	if v, ok := env(getenv, "ADAPTIX_USER"); ok {
-		cfg.User = v
+	if !set["read-only"] {
+		if cfg.ReadOnly, err = envBool(getenv, "ADAPTIX_READ_ONLY", cfg.ReadOnly); err != nil {
+			return Config{}, err
+		}
 	}
-	if v, ok := env(getenv, "ADAPTIX_PASS"); ok {
-		cfg.Pass = v
-	}
-	if v, ok := env(getenv, "ADAPTIX_VERSION"); ok {
-		cfg.Version = strings.TrimSpace(v)
-	}
-	if v, ok := env(getenv, "ADAPTIX_CA_CERT"); ok {
-		cfg.CACert = strings.TrimSpace(v)
-	}
-	if cfg.InsecureTLS, err = envBool(getenv, "ADAPTIX_INSECURE_TLS", cfg.InsecureTLS); err != nil {
-		return Config{}, err
-	}
+
+	// Settings without flags are environment-only.
 	if cfg.RequestTimeout, err = envDuration(getenv, "ADAPTIX_REQUEST_TIMEOUT", cfg.RequestTimeout); err != nil {
 		return Config{}, err
 	}
@@ -114,22 +145,11 @@ func Parse(args []string, getenv func(string) string) (Config, error) {
 		}
 		cfg.MaxOutput = n
 	}
-	if cfg.ReadOnly, err = envBool(getenv, "ADAPTIX_READ_ONLY", cfg.ReadOnly); err != nil {
-		return Config{}, err
-	}
 	if v, ok := env(getenv, "ADAPTIX_TOOLS"); ok {
 		cfg.Tools = splitList(v)
 	}
 	if v, ok := env(getenv, "ADAPTIX_OUTPUT_DIR"); ok {
 		cfg.OutputDir = strings.TrimSpace(v)
-	}
-
-	fs := newFlagSet(&cfg)
-	if err := fs.Parse(args); err != nil {
-		return Config{}, fmt.Errorf("invalid flags: %w", err)
-	}
-	if fs.NArg() > 0 {
-		return Config{}, fmt.Errorf("unexpected positional arguments: %s", strings.Join(fs.Args(), " "))
 	}
 
 	if err := cfg.validate(); err != nil {
@@ -172,24 +192,29 @@ func (c *Config) validate() error {
 	}
 	u, err := url.Parse(c.URL)
 	if err != nil {
-		return fmt.Errorf("invalid ADAPTIX_URL %q: %w", c.URL, err)
+		// Never echo the raw value: a mistyped URL may embed a password.
+		return errors.New("invalid ADAPTIX_URL: not a valid URL")
 	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return fmt.Errorf("invalid ADAPTIX_URL %q: scheme must be http or https", c.URL)
+	if u.User != nil {
+		return errors.New("invalid ADAPTIX_URL: must not contain embedded credentials (userinfo); use ADAPTIX_USER and ADAPTIX_PASS")
 	}
-	if u.Host == "" {
-		return fmt.Errorf("invalid ADAPTIX_URL %q: host is required", c.URL)
+	u.Scheme = strings.ToLower(u.Scheme)
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return errors.New("invalid ADAPTIX_URL: scheme must be http or https")
 	}
-	if u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("invalid ADAPTIX_URL %q: must not contain a query or fragment", c.URL)
+	if u.Hostname() == "" {
+		return errors.New("invalid ADAPTIX_URL: host is required")
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return errors.New("invalid ADAPTIX_URL: must not contain a query or fragment")
 	}
 	c.URL = strings.TrimRight(u.String(), "/")
 
 	if c.Pass == "" {
 		return errors.New("ADAPTIX_PASS is required (set ADAPTIX_PASS or -pass)")
 	}
-	if strings.TrimSpace(c.Version) == "" {
+	c.Version = strings.TrimSpace(c.Version)
+	if c.Version == "" {
 		return errors.New("ADAPTIX_VERSION must not be empty")
 	}
 	if c.RequestTimeout <= 0 {
@@ -205,6 +230,12 @@ func (c *Config) validate() error {
 		return errors.New("ADAPTIX_OUTPUT_DIR must not be empty")
 	}
 	return nil
+}
+
+// PlainHTTP reports whether the configured teamserver URL uses unencrypted
+// http. Credentials are sent to the teamserver in that case.
+func (c Config) PlainHTTP() bool {
+	return strings.HasPrefix(strings.ToLower(c.URL), "http://")
 }
 
 func env(getenv func(string) string, key string) (string, bool) {

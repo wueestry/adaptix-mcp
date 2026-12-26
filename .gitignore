@@ -35,3 +35,6 @@ go.work.sum
 
 # Build output
 bin/
+
+# Generated agent binaries (default ADAPTIX_OUTPUT_DIR)
+out/

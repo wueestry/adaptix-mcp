@@ -71,11 +71,48 @@ func TestStdioServerEndToEnd(t *testing.T) {
 		t.Fatalf("go build failed: %v\n%s", err, out)
 	}
 
+	tests := []struct {
+		name        string
+		url         string
+		wantWarning bool
+	}{
+		{
+			name: "https",
+			url:  "https://127.0.0.1:4321/endpoint",
+		},
+		{
+			name:        "http warns about unencrypted credentials",
+			url:         "http://127.0.0.1:4321/endpoint",
+			wantWarning: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stderr := runStdioSession(t, bin, tt.url)
+			hasWarning := strings.Contains(stderr, "plain HTTP")
+			if tt.wantWarning && !hasWarning {
+				t.Errorf("stderr missing plain HTTP warning:\n%s", stderr)
+			}
+			if !tt.wantWarning && hasWarning {
+				t.Errorf("stderr unexpectedly contains plain HTTP warning:\n%s", stderr)
+			}
+		})
+	}
+}
+
+// runStdioSession starts bin as an MCP stdio server, verifies the handshake
+// and empty tool list, closes the session, and returns the captured stderr.
+func runStdioSession(t *testing.T, bin, rawURL string) string {
+	t.Helper()
+
 	cmd := exec.Command(bin)
 	cmd.Env = append(os.Environ(),
-		"ADAPTIX_URL=https://127.0.0.1:4321/endpoint",
+		"ADAPTIX_URL="+rawURL,
 		"ADAPTIX_PASS=test-password",
 	)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -83,9 +120,8 @@ func TestStdioServerEndToEnd(t *testing.T) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "e2e-test-client", Version: "0.0.1"}, nil)
 	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
 	if err != nil {
-		t.Fatalf("client.Connect() over stdio failed: %v", err)
+		t.Fatalf("client.Connect() over stdio failed: %v\nstderr:\n%s", err, stderr.String())
 	}
-	defer session.Close()
 
 	initResult := session.InitializeResult()
 	if initResult == nil || initResult.ServerInfo == nil {
@@ -105,7 +141,9 @@ func TestStdioServerEndToEnd(t *testing.T) {
 	if len(tools.Tools) != 0 {
 		t.Errorf("ListTools() returned %d tools, want 0", len(tools.Tools))
 	}
+
 	if err := session.Close(); err != nil && !errors.Is(err, context.Canceled) {
 		t.Logf("session.Close() = %v", err)
 	}
+	return stderr.String()
 }

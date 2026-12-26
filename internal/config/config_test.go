@@ -334,3 +334,131 @@ func TestNilGetenv(t *testing.T) {
 		t.Fatal("Parse() with nil getenv should fail validation")
 	}
 }
+
+func TestURLValidationEdgeCases(t *testing.T) {
+	tests := []struct {
+		name      string
+		rawURL    string
+		wantSub   string
+		forbidSub string
+	}{
+		{
+			name:      "embedded credentials https",
+			rawURL:    "https://op:s3cret@host/endpoint",
+			wantSub:   "must not contain embedded credentials",
+			forbidSub: "s3cret",
+		},
+		{
+			name:      "embedded credentials bad scheme",
+			rawURL:    "ftp://op:s3cret@host/endpoint",
+			wantSub:   "must not contain embedded credentials",
+			forbidSub: "s3cret",
+		},
+		{
+			name:      "unparseable url with credentials not echoed",
+			rawURL:    "https://op:s3cret@exa mple:4321/endpoint",
+			wantSub:   "invalid ADAPTIX_URL: not a valid URL",
+			forbidSub: "s3cret",
+		},
+		{
+			name:    "host with port but empty hostname",
+			rawURL:  "https://:4321/endpoint",
+			wantSub: "host is required",
+		},
+		{
+			name:    "trailing question mark",
+			rawURL:  "https://h/endpoint/?",
+			wantSub: "must not contain a query or fragment",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse(nil, mapEnv(map[string]string{
+				"ADAPTIX_URL":  tt.rawURL,
+				"ADAPTIX_PASS": "p",
+			}))
+			if err == nil {
+				t.Fatalf("Parse(%q) error = nil, want error containing %q", tt.rawURL, tt.wantSub)
+			}
+			if !strings.Contains(err.Error(), tt.wantSub) {
+				t.Errorf("error = %q, want substring %q", err.Error(), tt.wantSub)
+			}
+			if tt.forbidSub != "" && strings.Contains(err.Error(), tt.forbidSub) {
+				t.Errorf("error = %q, must not leak %q", err.Error(), tt.forbidSub)
+			}
+			if strings.Contains(err.Error(), tt.rawURL) {
+				t.Errorf("error = %q, must not echo raw URL %q", err.Error(), tt.rawURL)
+			}
+		})
+	}
+}
+
+func TestHelpWorksWithInvalidEnv(t *testing.T) {
+	envs := []map[string]string{
+		{"ADAPTIX_MAX_OUTPUT": "x"},
+		{"ADAPTIX_INSECURE_TLS": "maybe"},
+		{"ADAPTIX_READ_ONLY": "maybe"},
+		{"ADAPTIX_REQUEST_TIMEOUT": "nope"},
+		{"ADAPTIX_COMMAND_TIMEOUT": "nope"},
+		{"ADAPTIX_URL": "https://op:s3cret@host/endpoint"},
+	}
+	for _, env := range envs {
+		for _, arg := range []string{"-h", "-help", "--help"} {
+			_, err := Parse([]string{arg}, mapEnv(env))
+			if !errors.Is(err, flag.ErrHelp) {
+				t.Errorf("Parse(%q, env=%v) error = %v, want flag.ErrHelp", arg, env, err)
+			}
+		}
+	}
+}
+
+func TestFlagsOverrideMalformedEnv(t *testing.T) {
+	cfg, err := Parse([]string{
+		"-url", "https://flag.example:4321/endpoint",
+		"-pass", "flagpass",
+		"-insecure=false",
+		"-read-only=false",
+	}, mapEnv(map[string]string{
+		"ADAPTIX_URL":          "not a url at all",
+		"ADAPTIX_PASS":         "",
+		"ADAPTIX_INSECURE_TLS": "maybe",
+		"ADAPTIX_READ_ONLY":    "maybe",
+	}))
+	if err != nil {
+		t.Fatalf("Parse() error = %v, want flags to override malformed env", err)
+	}
+	if cfg.URL != "https://flag.example:4321/endpoint" {
+		t.Errorf("URL = %q", cfg.URL)
+	}
+	if cfg.Pass != "flagpass" {
+		t.Errorf("Pass = %q", cfg.Pass)
+	}
+	if cfg.InsecureTLS || cfg.ReadOnly {
+		t.Errorf("InsecureTLS=%v ReadOnly=%v, want false from explicit flags", cfg.InsecureTLS, cfg.ReadOnly)
+	}
+}
+
+func TestPlainHTTP(t *testing.T) {
+	cfg, err := Parse(nil, mapEnv(map[string]string{
+		"ADAPTIX_URL":  "http://127.0.0.1:4321/endpoint",
+		"ADAPTIX_PASS": "p",
+	}))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if !cfg.PlainHTTP() {
+		t.Error("PlainHTTP() = false for http URL, want true")
+	}
+
+	cfg, err = Parse(nil, mapEnv(map[string]string{
+		"ADAPTIX_URL":  "https://127.0.0.1:4321/endpoint",
+		"ADAPTIX_PASS": "p",
+	}))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if cfg.PlainHTTP() {
+		t.Error("PlainHTTP() = true for https URL, want false")
+	}
+}

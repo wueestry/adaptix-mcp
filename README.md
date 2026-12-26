@@ -10,7 +10,7 @@ Bootstrap stage: the server starts over stdio with validated configuration and a
 
 ## Requirements
 
-- Go 1.27 or newer to build
+- Go 1.27.4 or newer to build
 - A running AdaptixC2 v1.2 teamserver reachable over HTTPS
 
 ## Build and run
@@ -53,6 +53,12 @@ Environment variables can be overridden by flags on the command line (`url`, `us
 | `ADAPTIX_OUTPUT_DIR` | — | `./out` | Directory where generated agent binaries are written. |
 
 Flags take precedence over environment variables. Run `./bin/adaptix-mcp -h` for the flag reference.
+
+### Security notes
+
+- **Prefer `ADAPTIX_PASS` over `-pass`.** Command line flags are visible to other local users in process listings (e.g. `ps`, `/proc/<pid>/cmdline`). Environment variables avoid that exposure; launchers that can pass a secret another way are even better.
+- **Use `https://` for `ADAPTIX_URL`.** Plain `http://` is accepted for lab setups but logs a startup warning because the operator password is sent unencrypted. Provide `ADAPTIX_CA_CERT` instead of disabling verification with `ADAPTIX_INSECURE_TLS`.
+- Credentials embedded in the URL (`https://user:pass@host/...`) are rejected so they cannot end up in logs or error messages.
 
 ## Development
 

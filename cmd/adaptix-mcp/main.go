@@ -49,6 +49,9 @@ func run(args []string, getenv func(string) string, stderr io.Writer) int {
 		"read_only", cfg.ReadOnly,
 		"tools", cfg.Tools,
 	)
+	if cfg.PlainHTTP() {
+		logger.Warn("ADAPTIX_URL uses plain HTTP; credentials will be sent unencrypted")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
