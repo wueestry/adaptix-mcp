@@ -102,7 +102,7 @@ func TestStdioServerEndToEnd(t *testing.T) {
 }
 
 // runStdioSession starts bin as an MCP stdio server, verifies the handshake
-// and empty tool list, closes the session, and returns the captured stderr.
+// and read-only tool list, closes the session, and returns the captured stderr.
 func runStdioSession(t *testing.T, bin, rawURL string) string {
 	t.Helper()
 
@@ -138,12 +138,57 @@ func runStdioSession(t *testing.T, bin, rawURL string) string {
 	if err != nil {
 		t.Fatalf("ListTools() error = %v", err)
 	}
-	if len(tools.Tools) != 0 {
-		t.Errorf("ListTools() returned %d tools, want 0", len(tools.Tools))
+	if len(tools.Tools) != 9 {
+		t.Errorf("ListTools() returned %d tools, want 9 read-only tools", len(tools.Tools))
+	}
+	found := false
+	for _, tool := range tools.Tools {
+		if tool.Name == "adaptix_list_agents" {
+			found = true
+			if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+				t.Errorf("adaptix_list_agents ReadOnlyHint = false, want true")
+			}
+		}
+	}
+	if !found {
+		t.Errorf("ListTools() did not include adaptix_list_agents")
 	}
 
 	if err := session.Close(); err != nil && !errors.Is(err, context.Canceled) {
 		t.Logf("session.Close() = %v", err)
 	}
 	return stderr.String()
+}
+
+func TestRunUnknownToolAllowlistFailsStartup(t *testing.T) {
+	var stderr bytes.Buffer
+	code := run(nil, mapEnv(map[string]string{
+		"ADAPTIX_URL":   "https://127.0.0.1:4321/endpoint",
+		"ADAPTIX_PASS":  "p",
+		"ADAPTIX_TOOLS": "adaptix_list_agents,does_not_exist",
+	}), &stderr)
+	if code == 0 {
+		t.Fatal("run() exit code = 0, want non-zero for unknown ADAPTIX_TOOLS entry")
+	}
+	got := stderr.String()
+	for _, want := range []string{"does_not_exist", "ADAPTIX_TOOLS"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("stderr = %q, want it to contain %q", got, want)
+		}
+	}
+}
+
+func TestRunInvalidCACertFailsStartup(t *testing.T) {
+	var stderr bytes.Buffer
+	code := run(nil, mapEnv(map[string]string{
+		"ADAPTIX_URL":     "https://127.0.0.1:4321/endpoint",
+		"ADAPTIX_PASS":    "p",
+		"ADAPTIX_CA_CERT": filepath.Join(t.TempDir(), "missing-ca.pem"),
+	}), &stderr)
+	if code == 0 {
+		t.Fatal("run() exit code = 0, want non-zero for unreadable CA file")
+	}
+	if got := stderr.String(); !strings.Contains(got, "read CA certificate") {
+		t.Errorf("stderr = %q, want CA certificate error", got)
+	}
 }

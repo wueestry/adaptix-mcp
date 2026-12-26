@@ -15,6 +15,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/wueestry/adaptix-mcp/internal/adaptix"
 	"github.com/wueestry/adaptix-mcp/internal/config"
 	"github.com/wueestry/adaptix-mcp/internal/mcpserver"
 )
@@ -41,6 +42,17 @@ func run(args []string, getenv func(string) string, stderr io.Writer) int {
 		return 1
 	}
 
+	client, err := adaptix.New(cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "adaptix-mcp: %v\n", err)
+		return 1
+	}
+	srv, err := mcpserver.New(client, cfg, version)
+	if err != nil {
+		fmt.Fprintf(stderr, "adaptix-mcp: %v\n", err)
+		return 1
+	}
+
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 	logger.Info("starting adaptix-mcp",
@@ -56,7 +68,6 @@ func run(args []string, getenv func(string) string, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	srv := mcpserver.New(cfg, version)
 	if err := srv.Run(ctx, &mcp.StdioTransport{}); err != nil {
 		// A signal-driven cancellation is a normal shutdown.
 		if errors.Is(err, context.Canceled) {
