@@ -25,7 +25,21 @@ var wantReadToolNames = []string{
 	"adaptix_list_tunnels",
 }
 
-var wantAllToolNames = append(append([]string{}, wantReadToolNames...), "adaptix_run_command")
+var wantAllToolNames = []string{
+	"adaptix_cancel_tasks",
+	"adaptix_delete_tasks",
+	"adaptix_generate_agent",
+	"adaptix_get_agent_tasks",
+	"adaptix_list_agents",
+	"adaptix_list_credentials",
+	"adaptix_list_downloads",
+	"adaptix_list_listeners",
+	"adaptix_list_screenshots",
+	"adaptix_list_services",
+	"adaptix_list_targets",
+	"adaptix_list_tunnels",
+	"adaptix_run_command",
+}
 
 func requiredFields(doc map[string]any) map[string]bool {
 	out := make(map[string]bool)
@@ -104,15 +118,27 @@ func TestNewServerOverInMemoryTransport(t *testing.T) {
 		}
 		if tool.Annotations == nil {
 			t.Errorf("tool %q has nil annotations", tool.Name)
-		} else if tool.Name == "adaptix_run_command" {
-			if tool.Annotations.ReadOnlyHint {
-				t.Errorf("adaptix_run_command ReadOnlyHint = true, want false")
+		} else {
+			switch tool.Name {
+			case "adaptix_run_command", "adaptix_cancel_tasks", "adaptix_delete_tasks":
+				if tool.Annotations.ReadOnlyHint {
+					t.Errorf("%s ReadOnlyHint = true, want false", tool.Name)
+				}
+				if tool.Annotations.DestructiveHint == nil || !*tool.Annotations.DestructiveHint {
+					t.Errorf("%s DestructiveHint = %v, want true", tool.Name, tool.Annotations.DestructiveHint)
+				}
+			case "adaptix_generate_agent":
+				if tool.Annotations.ReadOnlyHint {
+					t.Errorf("adaptix_generate_agent ReadOnlyHint = true, want false")
+				}
+				if tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint {
+					t.Errorf("adaptix_generate_agent DestructiveHint = %v, want false", tool.Annotations.DestructiveHint)
+				}
+			default:
+				if !tool.Annotations.ReadOnlyHint {
+					t.Errorf("tool %q ReadOnlyHint = false, want true", tool.Name)
+				}
 			}
-			if tool.Annotations.DestructiveHint == nil || !*tool.Annotations.DestructiveHint {
-				t.Errorf("adaptix_run_command DestructiveHint = %v, want true", tool.Annotations.DestructiveHint)
-			}
-		} else if !tool.Annotations.ReadOnlyHint {
-			t.Errorf("tool %q ReadOnlyHint = false, want true", tool.Name)
 		}
 		if tool.InputSchema == nil {
 			t.Errorf("tool %q has nil input schema", tool.Name)
@@ -157,6 +183,26 @@ func TestNewServerOverInMemoryTransport(t *testing.T) {
 					t.Errorf("adaptix_run_command schema must not require %q: %s", opt, b)
 				}
 			}
+		case "adaptix_cancel_tasks", "adaptix_delete_tasks":
+			for _, p := range []string{"agent_id", "task_ids"} {
+				if props[p] == nil {
+					t.Errorf("%s schema missing %q property: %s", tool.Name, p, b)
+				}
+				if !req[p] {
+					t.Errorf("%s schema must require %q: %s", tool.Name, p, b)
+				}
+			}
+		case "adaptix_generate_agent":
+			for _, p := range []string{"agent_name", "listener_names", "config"} {
+				if props[p] == nil {
+					t.Errorf("adaptix_generate_agent schema missing %q property: %s", p, b)
+				}
+			}
+			for _, r := range []string{"agent_name", "listener_names"} {
+				if !req[r] {
+					t.Errorf("adaptix_generate_agent schema must require %q: %s", r, b)
+				}
+			}
 		}
 	}
 
@@ -167,15 +213,37 @@ func TestNewServerOverInMemoryTransport(t *testing.T) {
 }
 
 func TestAllowlistCanSelectRunCommand(t *testing.T) {
-	cfg := config.Config{Tools: []string{"adaptix_run_command"}}
+	for _, selected := range []string{"adaptix_run_command", "adaptix_generate_agent"} {
+		t.Run(selected, func(t *testing.T) {
+			cfg := config.Config{Tools: []string{selected}}
+			srv, err := New(&fakeAPI{}, cfg, "test")
+			if err != nil {
+				t.Fatalf("New() error = %v", err)
+			}
+			session, ctx := connectClient(t, srv)
+			got := listToolNames(t, session, ctx)
+			if len(got) != 1 || got[0] != selected {
+				t.Errorf("tools = %v, want [%s]", got, selected)
+			}
+		})
+	}
+}
+
+func TestAllowlistWithoutGenerateAgentOmitsIt(t *testing.T) {
+	cfg := config.Config{Tools: []string{"adaptix_list_agents", "adaptix_cancel_tasks"}}
 	srv, err := New(&fakeAPI{}, cfg, "test")
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
 	session, ctx := connectClient(t, srv)
 	got := listToolNames(t, session, ctx)
-	if len(got) != 1 || got[0] != "adaptix_run_command" {
-		t.Errorf("tools = %v, want [adaptix_run_command]", got)
+	for _, name := range got {
+		if name == "adaptix_generate_agent" {
+			t.Fatalf("adaptix_generate_agent present despite not being allowlisted: %v", got)
+		}
+	}
+	if strings.Join(got, ",") != "adaptix_cancel_tasks,adaptix_list_agents" {
+		t.Errorf("tools = %v, want only the two allowlisted tools", got)
 	}
 }
 

@@ -6,7 +6,7 @@ An [MCP](https://modelcontextprotocol.io) server for the [AdaptixC2](https://git
 
 ## Status
 
-The server runs over stdio and exposes read-only tools for listing agents, completed tasks, listeners, credentials (masked by default), targets, tunnels, services, downloads and screenshots, plus `adaptix_run_command` to dispatch an agent command and wait for its output. Remaining action and mutation tools are added in follow-up issues.
+The server runs over stdio and exposes read-only tools for listing agents, completed tasks, listeners, credentials (masked by default), targets, tunnels, services, downloads and screenshots; action tools `adaptix_run_command`, `adaptix_cancel_tasks`, `adaptix_delete_tasks` and `adaptix_generate_agent`; and the remaining workspace mutation tools will be added in follow-up issues.
 
 ## Requirements
 
@@ -31,7 +31,7 @@ set -a; . ./.env; set +a
 npx @modelcontextprotocol/inspector ./bin/adaptix-mcp
 ```
 
-The Inspector should connect, report the server name `adaptix-mcp` and its version, and list the 9 read-only tools (`adaptix_list_agents`, `adaptix_get_agent_tasks`, `adaptix_list_listeners`, `adaptix_list_credentials`, `adaptix_list_targets`, `adaptix_list_tunnels`, `adaptix_list_services`, `adaptix_list_downloads`, `adaptix_list_screenshots`) plus `adaptix_run_command` (hidden when `ADAPTIX_READ_ONLY=1`).
+The Inspector should connect, report the server name `adaptix-mcp` and its version, and list the 13 tools: the 9 read-only tools (`adaptix_list_agents`, `adaptix_get_agent_tasks`, `adaptix_list_listeners`, `adaptix_list_credentials`, `adaptix_list_targets`, `adaptix_list_tunnels`, `adaptix_list_services`, `adaptix_list_downloads`, `adaptix_list_screenshots`) plus `adaptix_run_command`, `adaptix_cancel_tasks`, `adaptix_delete_tasks` and `adaptix_generate_agent`. With `ADAPTIX_READ_ONLY=1` only the 9 read-only tools are listed.
 
 ## Configuration
 
@@ -59,6 +59,7 @@ Flags take precedence over environment variables. Run `./bin/adaptix-mcp -h` for
 - **Prefer `ADAPTIX_PASS` over `-pass`.** Command line flags are visible to other local users in process listings (e.g. `ps`, `/proc/<pid>/cmdline`). Environment variables avoid that exposure; launchers that can pass a secret another way are even better.
 - **Use `https://` for `ADAPTIX_URL`.** Plain `http://` is accepted for lab setups but logs a startup warning because the operator password is sent unencrypted. Provide `ADAPTIX_CA_CERT` instead of disabling verification with `ADAPTIX_INSECURE_TLS`.
 - Credentials embedded in the URL (`https://user:pass@host/...`) are rejected so they cannot end up in logs or error messages.
+- **Generated agent binaries are sensitive.** `adaptix_generate_agent` writes them to `ADAPTIX_OUTPUT_DIR` (created with mode `0700` if missing) as `0600` files named with the validated server filename; path separators, empty or whitespace-padded names, `.`/`..`, control characters and Windows reserved device names are rejected. The default `./out` directory is gitignored, but treat generated payloads like credentials.
 - **Command and task output is not redacted.** Output returned by `adaptix_get_agent_tasks` and `adaptix_run_command` — including command lines, dumps and credential-harvesting module output — can contain passwords, hashes or tokens. Only `adaptix_list_credentials` masks secret values by default; treat command output as sensitive and avoid sharing transcripts carelessly.
 
 ### `adaptix_run_command` caveats

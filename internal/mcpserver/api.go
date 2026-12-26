@@ -13,6 +13,9 @@ type API interface {
 	ListAgents(ctx context.Context) ([]map[string]any, error)
 	ListCompletedTasks(ctx context.Context, agentID string, limit, offset int) ([]adaptix.TaskRecord, error)
 	ExecuteCommand(ctx context.Context, payload adaptix.ExecuteCommandRequest) error
+	CancelTasks(ctx context.Context, agentID string, taskIDs []string) error
+	DeleteTasks(ctx context.Context, agentID string, taskIDs []string) error
+	GenerateAgent(ctx context.Context, agentName string, listenerNames []string, config string) (*adaptix.GeneratedAgent, error)
 	ListListeners(ctx context.Context) ([]map[string]any, error)
 	ListCredentials(ctx context.Context) ([]map[string]any, error)
 	ListTargets(ctx context.Context) ([]map[string]any, error)

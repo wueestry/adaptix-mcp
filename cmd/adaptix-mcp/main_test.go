@@ -138,10 +138,10 @@ func runStdioSession(t *testing.T, bin, rawURL string) string {
 	if err != nil {
 		t.Fatalf("ListTools() error = %v", err)
 	}
-	if len(tools.Tools) != 10 {
-		t.Errorf("ListTools() returned %d tools, want 9 read-only tools + adaptix_run_command", len(tools.Tools))
+	if len(tools.Tools) != 13 {
+		t.Errorf("ListTools() returned %d tools, want 9 read-only + 4 action tools", len(tools.Tools))
 	}
-	foundAgents, foundRun := false, false
+	foundAgents, foundRun, foundGenerate := false, false, false
 	for _, tool := range tools.Tools {
 		switch tool.Name {
 		case "adaptix_list_agents":
@@ -154,6 +154,11 @@ func runStdioSession(t *testing.T, bin, rawURL string) string {
 			if tool.Annotations == nil || tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint == nil || !*tool.Annotations.DestructiveHint {
 				t.Errorf("adaptix_run_command annotations = %+v, want readOnly=false destructive=true", tool.Annotations)
 			}
+		case "adaptix_generate_agent":
+			foundGenerate = true
+			if tool.Annotations == nil || tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint {
+				t.Errorf("adaptix_generate_agent annotations = %+v, want readOnly=false destructive=false", tool.Annotations)
+			}
 		}
 	}
 	if !foundAgents {
@@ -161,6 +166,9 @@ func runStdioSession(t *testing.T, bin, rawURL string) string {
 	}
 	if !foundRun {
 		t.Errorf("ListTools() did not include adaptix_run_command")
+	}
+	if !foundGenerate {
+		t.Errorf("ListTools() did not include adaptix_generate_agent")
 	}
 
 	if err := session.Close(); err != nil && !errors.Is(err, context.Canceled) {
