@@ -31,7 +31,7 @@ func resultText(t *testing.T, res *mcp.CallToolResult) string {
 }
 
 func testTools(api API, cfg config.Config) *tools {
-	return &tools{api: api, f: newFormatter(cfg)}
+	return newTools(api, cfg)
 }
 
 func TestListAgentsSummary(t *testing.T) {
@@ -187,17 +187,17 @@ func TestListAgentsLimitClamping(t *testing.T) {
 
 func TestGetAgentTasksSummaryAndLimits(t *testing.T) {
 	longText := "BEGIN-" + strings.Repeat("A", 5000) + "-END"
-	fake := &fakeAPI{tasks: []map[string]any{
+	fake := &fakeAPI{tasks: []adaptix.TaskRecord{
 		{
-			"a_task_id":     "task-1",
-			"a_task_type":   float64(1),
-			"a_cmdline":     "shell whoami",
-			"a_msg_type":    float64(2),
-			"a_message":     "done",
-			"a_text":        longText,
-			"a_start_time":  float64(1000),
-			"a_finish_time": float64(2000),
-			"a_completed":   true,
+			TaskID:     "task-1",
+			TaskType:   1,
+			CmdLine:    "shell whoami",
+			MsgType:    2,
+			Message:    "done",
+			ClearText:  longText,
+			StartTime:  1000,
+			FinishTime: 2000,
+			Completed:  true,
 		},
 	}}
 	tl := testTools(fake, config.Config{})
@@ -685,12 +685,12 @@ func TestOutputCapTrimsItemsWithMarker(t *testing.T) {
 }
 
 func TestGetAgentTasksPaginationHintWhenTrimmed(t *testing.T) {
-	tasks := make([]map[string]any, 5)
+	tasks := make([]adaptix.TaskRecord, 5)
 	for i := range tasks {
-		tasks[i] = map[string]any{
-			"a_task_id":   fmt.Sprintf("task-%d", i),
-			"a_text":      strings.Repeat("A", 400),
-			"a_completed": true,
+		tasks[i] = adaptix.TaskRecord{
+			TaskID:    fmt.Sprintf("task-%d", i),
+			ClearText: strings.Repeat("A", 400),
+			Completed: true,
 		}
 	}
 	fake := &fakeAPI{tasks: tasks}

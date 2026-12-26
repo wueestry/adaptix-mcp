@@ -2,9 +2,12 @@
 package mcpserver
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -18,6 +21,88 @@ const ImplementationName = "adaptix-mcp"
 type tools struct {
 	api API
 	f   *formatter
+
+	// commandTimeout is the default and maximum wait for run_command output
+	// (ADAPTIX_COMMAND_TIMEOUT, hard-capped at 600s).
+	commandTimeout time.Duration
+	// pollInterval is how often run_command polls the completed-task list.
+	// Injectable so tests can run fast.
+	pollInterval time.Duration
+
+	// commands tracks per agent+cmdline state used to serialize identical
+	// run_command calls and prevent two calls from claiming the same task.
+	commands *commandTracker
+}
+
+// commandTracker holds per-key coordination state. Adaptix's dispatch
+// endpoint does not return a task id, so attribution relies on serializing
+// identical agent+cmdline calls and tracking completed tasks already seen or
+// left orphaned by earlier calls (timeout, cancellation, wait=false).
+type commandTracker struct {
+	mu   sync.Mutex
+	keys map[string]*commandKeyState
+}
+
+type commandKeyState struct {
+	// gate is a one-slot semaphore serializing run_command calls for one
+	// agent+cmdline. A channel is used so waiting calls honor ctx deadlines.
+	gate chan struct{}
+	// seen holds task IDs already claimed by a call or reconciled as orphans.
+	seen map[string]bool
+	// orphans counts dispatched commands whose results were never claimed
+	// (timeout, cancellation, wait=false) and may still complete later.
+	orphans int
+}
+
+func newCommandTracker() *commandTracker {
+	return &commandTracker{keys: make(map[string]*commandKeyState)}
+}
+
+func (tr *commandTracker) state(key string) *commandKeyState {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	st := tr.keys[key]
+	if st == nil {
+		st = &commandKeyState{
+			gate: make(chan struct{}, 1),
+			seen: make(map[string]bool),
+		}
+		tr.keys[key] = st
+	}
+	return st
+}
+
+func (st *commandKeyState) lock(ctx context.Context) error {
+	select {
+	case st.gate <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		<-st.gate
+		return err
+	}
+	return nil
+}
+
+func (st *commandKeyState) unlock() { <-st.gate }
+
+func commandKey(agentID, cmdline string) string {
+	return agentID + "\x00" + cmdline
+}
+
+func newTools(api API, cfg config.Config) *tools {
+	commandTimeout := cfg.CommandTimeout
+	if commandTimeout <= 0 {
+		commandTimeout = config.DefaultCommandTimeout
+	}
+	return &tools{
+		api:            api,
+		f:              newFormatter(cfg),
+		commandTimeout: commandTimeout,
+		pollInterval:   defaultPollInterval,
+		commands:       newCommandTracker(),
+	}
 }
 
 // gate applies ADAPTIX_TOOLS (exact-name allowlist) and ADAPTIX_READ_ONLY
@@ -110,9 +195,10 @@ func New(api API, cfg config.Config, version string) (*mcp.Server, error) {
 	}, nil)
 
 	g := newGate(cfg)
-	t := &tools{api: api, f: newFormatter(cfg)}
+	t := newTools(api, cfg)
 
 	registerAgentTools(srv, g, t)
+	registerCommandTools(srv, g, t)
 	registerWorkspaceTools(srv, g, t)
 
 	if err := g.validate(); err != nil {

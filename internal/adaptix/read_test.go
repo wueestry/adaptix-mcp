@@ -32,6 +32,10 @@ func TestReadMethodsHitExpectedEndpoints(t *testing.T) {
 			writeJSON(w, http.StatusOK, `{"message":"success","services":"[{\"marker\":\"value\"}]"}`)
 			return
 		}
+		if r.URL.Path == testEndpoint+"/agent/task/list" {
+			writeJSON(w, http.StatusOK, `[{"a_task_id":"task-1","a_task_type":1,"a_cmdline":"shell whoami","a_msg_type":2,"a_message":"ok","a_text":"output","a_start_time":1000,"a_finish_time":2000,"a_completed":true}]`)
+			return
+		}
 		writeJSON(w, http.StatusOK, `[{"marker":"value"}]`)
 	})
 	srv, cert := newTLSServer(t, mux)
@@ -51,7 +55,6 @@ func TestReadMethodsHitExpectedEndpoints(t *testing.T) {
 		{"ListServices", func() ([]map[string]any, error) { return client.ListServices(ctx) }, "GET " + testEndpoint + "/service/list"},
 		{"ListDownloads", func() ([]map[string]any, error) { return client.ListDownloads(ctx) }, "GET " + testEndpoint + "/download/list"},
 		{"ListScreenshots", func() ([]map[string]any, error) { return client.ListScreenshots(ctx) }, "GET " + testEndpoint + "/screen/list"},
-		{"ListCompletedTasks", func() ([]map[string]any, error) { return client.ListCompletedTasks(ctx, "agent-1", 25, 5) }, "GET " + testEndpoint + "/agent/task/list?agent_id=agent-1&limit=25&offset=5"},
 	}
 
 	for _, tc := range calls {
@@ -64,14 +67,33 @@ func TestReadMethodsHitExpectedEndpoints(t *testing.T) {
 		}
 	}
 
+	tasks, err := client.ListCompletedTasks(ctx, "agent-1", 25, 5)
+	if err != nil {
+		t.Fatalf("ListCompletedTasks error = %v", err)
+	}
+	if len(tasks) != 1 {
+		t.Fatalf("ListCompletedTasks returned %d tasks, want 1", len(tasks))
+	}
+	if tasks[0].TaskID != "task-1" || tasks[0].TaskType != 1 || tasks[0].CmdLine != "shell whoami" ||
+		tasks[0].MsgType != 2 || tasks[0].Message != "ok" || tasks[0].ClearText != "output" ||
+		tasks[0].StartTime != 1000 || tasks[0].FinishTime != 2000 || !tasks[0].Completed {
+		t.Errorf("TaskRecord = %+v", tasks[0])
+	}
+
+	wantURIs := make([]string, 0, len(calls)+1)
+	for _, tc := range calls {
+		wantURIs = append(wantURIs, tc.want)
+	}
+	wantURIs = append(wantURIs, "GET "+testEndpoint+"/agent/task/list?agent_id=agent-1&limit=25&offset=5")
+
 	mu.Lock()
 	defer mu.Unlock()
-	if len(uris) != len(calls) {
-		t.Fatalf("requests = %v, want %d", uris, len(calls))
+	if len(uris) != len(wantURIs) {
+		t.Fatalf("requests = %v, want %v", uris, wantURIs)
 	}
-	for i, tc := range calls {
-		if uris[i] != tc.want {
-			t.Errorf("%s request = %q, want %q", tc.name, uris[i], tc.want)
+	for i, want := range wantURIs {
+		if uris[i] != want {
+			t.Errorf("request %d = %q, want %q", i, uris[i], want)
 		}
 	}
 }

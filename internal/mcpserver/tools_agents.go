@@ -133,17 +133,17 @@ func (t *tools) getAgentTasks(ctx context.Context, _ *mcp.CallToolRequest, in ge
 	}
 
 	summaries := make([]taskSummary, 0, len(raw))
-	for _, item := range raw {
+	for _, task := range raw {
 		summaries = append(summaries, taskSummary{
-			TaskID:    mapString(item, "a_task_id", "t_task_id", "task_id"),
-			Type:      mapInt(item, "a_task_type", "t_type"),
-			CmdLine:   t.f.text(mapString(item, "a_cmdline", "t_command_line", "cmdline")),
-			MsgType:   mapInt(item, "a_msg_type", "t_message_type"),
-			Message:   t.f.text(mapString(item, "a_message", "t_message", "message")),
-			Text:      t.f.text(mapString(item, "a_text", "t_clear_text", "text")),
-			Start:     mapInt64(item, "a_start_time", "t_start_date"),
-			Finish:    mapInt64(item, "a_finish_time", "t_finish_date"),
-			Completed: mapBool(item, "a_completed", "t_completed"),
+			TaskID:    task.TaskID,
+			Type:      task.TaskType,
+			CmdLine:   t.f.text(task.CmdLine),
+			MsgType:   task.MsgType,
+			Message:   t.f.text(task.Message),
+			Text:      t.f.text(task.ClearText),
+			Start:     task.StartTime,
+			Finish:    task.FinishTime,
+			Completed: task.Completed,
 		})
 	}
 	kept, meta := t.f.fitList(summaries, len(summaries), limit, offset)

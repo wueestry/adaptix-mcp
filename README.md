@@ -6,7 +6,7 @@ An [MCP](https://modelcontextprotocol.io) server for the [AdaptixC2](https://git
 
 ## Status
 
-The server runs over stdio and exposes read-only tools for listing agents, completed tasks, listeners, credentials (masked by default), targets, tunnels, services, downloads and screenshots. Action and mutation tools are added in follow-up issues.
+The server runs over stdio and exposes read-only tools for listing agents, completed tasks, listeners, credentials (masked by default), targets, tunnels, services, downloads and screenshots, plus `adaptix_run_command` to dispatch an agent command and wait for its output. Remaining action and mutation tools are added in follow-up issues.
 
 ## Requirements
 
@@ -31,7 +31,7 @@ set -a; . ./.env; set +a
 npx @modelcontextprotocol/inspector ./bin/adaptix-mcp
 ```
 
-The Inspector should connect, report the server name `adaptix-mcp` and its version, and list the read-only tools: `adaptix_list_agents`, `adaptix_get_agent_tasks`, `adaptix_list_listeners`, `adaptix_list_credentials`, `adaptix_list_targets`, `adaptix_list_tunnels`, `adaptix_list_services`, `adaptix_list_downloads` and `adaptix_list_screenshots`.
+The Inspector should connect, report the server name `adaptix-mcp` and its version, and list the 9 read-only tools (`adaptix_list_agents`, `adaptix_get_agent_tasks`, `adaptix_list_listeners`, `adaptix_list_credentials`, `adaptix_list_targets`, `adaptix_list_tunnels`, `adaptix_list_services`, `adaptix_list_downloads`, `adaptix_list_screenshots`) plus `adaptix_run_command` (hidden when `ADAPTIX_READ_ONLY=1`).
 
 ## Configuration
 
@@ -59,7 +59,14 @@ Flags take precedence over environment variables. Run `./bin/adaptix-mcp -h` for
 - **Prefer `ADAPTIX_PASS` over `-pass`.** Command line flags are visible to other local users in process listings (e.g. `ps`, `/proc/<pid>/cmdline`). Environment variables avoid that exposure; launchers that can pass a secret another way are even better.
 - **Use `https://` for `ADAPTIX_URL`.** Plain `http://` is accepted for lab setups but logs a startup warning because the operator password is sent unencrypted. Provide `ADAPTIX_CA_CERT` instead of disabling verification with `ADAPTIX_INSECURE_TLS`.
 - Credentials embedded in the URL (`https://user:pass@host/...`) are rejected so they cannot end up in logs or error messages.
-- **Task output is not redacted.** `adaptix_get_agent_tasks` returns command lines, messages and captured output text that can contain passwords, hashes or tokens. Only the credentials listing masks secret values by default (`adaptix_list_credentials`); treat task output as sensitive and avoid sharing transcripts carelessly.
+- **Command and task output is not redacted.** Output returned by `adaptix_get_agent_tasks` and `adaptix_run_command` — including command lines, dumps and credential-harvesting module output — can contain passwords, hashes or tokens. Only `adaptix_list_credentials` masks secret values by default; treat command output as sensitive and avoid sharing transcripts carelessly.
+
+### `adaptix_run_command` caveats
+
+- Calls with the same `agent_id` and `cmdline` are serialized, and completed tasks already claimed by or orphaned from earlier calls are skipped, so concurrent or retried identical commands do not receive the same task's output.
+- `timeout_sec` defaults to `ADAPTIX_COMMAND_TIMEOUT` (120 s by default) and cannot exceed the lower of that value and 600 seconds. On expiry the tool returns `timed_out: true` with a hint to use `adaptix_get_agent_tasks`.
+- Commands that the teamserver/extender handles locally (`TASK_TYPE_LOCAL`) are reported to the console and never inserted into the completed-task list, so `adaptix_run_command` cannot observe their completion and will report a timeout even though the command ran.
+- `wait=false` returns right after dispatch; use `adaptix_get_agent_tasks` to fetch the output once the agent completes the task.
 
 ## Development
 

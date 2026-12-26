@@ -3,6 +3,8 @@ package mcpserver
 import (
 	"context"
 	"sync"
+
+	"github.com/wueestry/adaptix-mcp/internal/adaptix"
 )
 
 type fakeAPI struct {
@@ -11,7 +13,7 @@ type fakeAPI struct {
 	calls map[string]int
 
 	agents      []map[string]any
-	tasks       []map[string]any
+	tasks       []adaptix.TaskRecord
 	listeners   []map[string]any
 	credentials []map[string]any
 	targets     []map[string]any
@@ -25,6 +27,17 @@ type fakeAPI struct {
 	taskAgentID string
 	taskLimit   int
 	taskOffset  int
+
+	// taskSequence, when non-empty, returns a different task page for each
+	// ListCompletedTasks call (last entry repeats). Used by run_command tests.
+	taskSequence [][]adaptix.TaskRecord
+	taskCall     int
+	// tasksFunc, when non-nil, overrides taskSequence/tasks and receives the
+	// zero-based ListCompletedTasks call index.
+	tasksFunc func(call int) []adaptix.TaskRecord
+
+	executeRequests []adaptix.ExecuteCommandRequest
+	executeErr      error
 }
 
 func (f *fakeAPI) record(method string) error {
@@ -50,16 +63,41 @@ func (f *fakeAPI) ListAgents(context.Context) ([]map[string]any, error) {
 	return f.agents, nil
 }
 
-func (f *fakeAPI) ListCompletedTasks(_ context.Context, agentID string, limit, offset int) ([]map[string]any, error) {
+func (f *fakeAPI) ListCompletedTasks(_ context.Context, agentID string, limit, offset int) ([]adaptix.TaskRecord, error) {
 	f.mu.Lock()
 	f.taskAgentID = agentID
 	f.taskLimit = limit
 	f.taskOffset = offset
+	var tasks []adaptix.TaskRecord
+	switch {
+	case f.tasksFunc != nil:
+		tasks = f.tasksFunc(f.taskCall)
+	case len(f.taskSequence) > 0:
+		idx := f.taskCall
+		if idx >= len(f.taskSequence) {
+			idx = len(f.taskSequence) - 1
+		}
+		tasks = f.taskSequence[idx]
+	default:
+		tasks = f.tasks
+	}
+	f.taskCall++
 	f.mu.Unlock()
 	if err := f.record("ListCompletedTasks"); err != nil {
 		return nil, err
 	}
-	return f.tasks, nil
+	return tasks, nil
+}
+
+func (f *fakeAPI) ExecuteCommand(_ context.Context, payload adaptix.ExecuteCommandRequest) error {
+	f.mu.Lock()
+	f.executeRequests = append(f.executeRequests, payload)
+	executeErr := f.executeErr
+	f.mu.Unlock()
+	if err := f.record("ExecuteCommand"); err != nil {
+		return err
+	}
+	return executeErr
 }
 
 func (f *fakeAPI) ListListeners(context.Context) ([]map[string]any, error) {

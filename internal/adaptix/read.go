@@ -88,10 +88,10 @@ func (c *Client) ListScreenshots(ctx context.Context) ([]map[string]any, error) 
 	return c.list(ctx, "/screen/list")
 }
 
-// ListCompletedTasks returns completed task records for an agent, newest
-// first (GET /agent/task/list?agent_id=&limit=&offset=). Each record includes
-// the task command line, message, output text and timestamps.
-func (c *Client) ListCompletedTasks(ctx context.Context, agentID string, limit, offset int) ([]map[string]any, error) {
+// ListCompletedTasks returns typed completed task records for an agent,
+// newest first (GET /agent/task/list?agent_id=&limit=&offset=). Each record
+// includes the task command line, message, output text and timestamps.
+func (c *Client) ListCompletedTasks(ctx context.Context, agentID string, limit, offset int) ([]TaskRecord, error) {
 	if strings.TrimSpace(agentID) == "" {
 		return nil, fmt.Errorf("adaptix: agent_id is required")
 	}
@@ -99,7 +99,11 @@ func (c *Client) ListCompletedTasks(ctx context.Context, agentID string, limit, 
 	query.Set("agent_id", agentID)
 	query.Set("limit", strconv.Itoa(limit))
 	query.Set("offset", strconv.Itoa(offset))
-	return c.list(ctx, "/agent/task/list?"+query.Encode())
+	var out []TaskRecord
+	if err := c.do(ctx, http.MethodGet, "/agent/task/list?"+query.Encode(), nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *Client) list(ctx context.Context, path string) ([]map[string]any, error) {

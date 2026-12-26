@@ -25,6 +25,19 @@ var wantReadToolNames = []string{
 	"adaptix_list_tunnels",
 }
 
+var wantAllToolNames = append(append([]string{}, wantReadToolNames...), "adaptix_run_command")
+
+func requiredFields(doc map[string]any) map[string]bool {
+	out := make(map[string]bool)
+	req, _ := doc["required"].([]any)
+	for _, r := range req {
+		if s, ok := r.(string); ok {
+			out[s] = true
+		}
+	}
+	return out
+}
+
 func connectClient(t *testing.T, srv *mcp.Server) (*mcp.ClientSession, context.Context) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -82,15 +95,24 @@ func TestNewServerOverInMemoryTransport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools() error = %v", err)
 	}
-	if len(res.Tools) != len(wantReadToolNames) {
-		t.Fatalf("ListTools() returned %d tools, want %d", len(res.Tools), len(wantReadToolNames))
+	if len(res.Tools) != len(wantAllToolNames) {
+		t.Fatalf("ListTools() returned %d tools, want %d", len(res.Tools), len(wantAllToolNames))
 	}
 	for _, tool := range res.Tools {
-		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
-			t.Errorf("tool %q ReadOnlyHint = false, want true", tool.Name)
-		}
 		if tool.Description == "" {
 			t.Errorf("tool %q has empty description", tool.Name)
+		}
+		if tool.Annotations == nil {
+			t.Errorf("tool %q has nil annotations", tool.Name)
+		} else if tool.Name == "adaptix_run_command" {
+			if tool.Annotations.ReadOnlyHint {
+				t.Errorf("adaptix_run_command ReadOnlyHint = true, want false")
+			}
+			if tool.Annotations.DestructiveHint == nil || !*tool.Annotations.DestructiveHint {
+				t.Errorf("adaptix_run_command DestructiveHint = %v, want true", tool.Annotations.DestructiveHint)
+			}
+		} else if !tool.Annotations.ReadOnlyHint {
+			t.Errorf("tool %q ReadOnlyHint = false, want true", tool.Name)
 		}
 		if tool.InputSchema == nil {
 			t.Errorf("tool %q has nil input schema", tool.Name)
@@ -109,27 +131,51 @@ func TestNewServerOverInMemoryTransport(t *testing.T) {
 		if doc["type"] != "object" {
 			t.Errorf("tool %q input schema type = %v, want object", tool.Name, doc["type"])
 		}
-		if tool.Name == "adaptix_get_agent_tasks" {
-			props, _ := doc["properties"].(map[string]any)
-			if props == nil || props["agent_id"] == nil {
+		props, _ := doc["properties"].(map[string]any)
+		req := requiredFields(doc)
+		switch tool.Name {
+		case "adaptix_get_agent_tasks":
+			if props["agent_id"] == nil {
 				t.Errorf("adaptix_get_agent_tasks schema missing agent_id property: %s", b)
 			}
-			req, _ := doc["required"].([]any)
-			hasAgentID := false
-			for _, r := range req {
-				if r == "agent_id" {
-					hasAgentID = true
+			if !req["agent_id"] {
+				t.Errorf("adaptix_get_agent_tasks schema required = %v, want agent_id required: %s", req, b)
+			}
+		case "adaptix_run_command":
+			for _, p := range []string{"agent_id", "cmdline", "args", "wait", "timeout_sec"} {
+				if props[p] == nil {
+					t.Errorf("adaptix_run_command schema missing %q property: %s", p, b)
 				}
 			}
-			if !hasAgentID {
-				t.Errorf("adaptix_get_agent_tasks schema required = %v, want agent_id required: %s", req, b)
+			for _, r := range []string{"agent_id", "cmdline"} {
+				if !req[r] {
+					t.Errorf("adaptix_run_command schema must require %q: %s", r, b)
+				}
+			}
+			for _, opt := range []string{"args", "wait", "timeout_sec"} {
+				if req[opt] {
+					t.Errorf("adaptix_run_command schema must not require %q: %s", opt, b)
+				}
 			}
 		}
 	}
 
 	names := listToolNames(t, session, ctx)
-	if strings.Join(names, ",") != strings.Join(wantReadToolNames, ",") {
-		t.Errorf("tools = %v, want %v", names, wantReadToolNames)
+	if strings.Join(names, ",") != strings.Join(wantAllToolNames, ",") {
+		t.Errorf("tools = %v, want %v", names, wantAllToolNames)
+	}
+}
+
+func TestAllowlistCanSelectRunCommand(t *testing.T) {
+	cfg := config.Config{Tools: []string{"adaptix_run_command"}}
+	srv, err := New(&fakeAPI{}, cfg, "test")
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	session, ctx := connectClient(t, srv)
+	got := listToolNames(t, session, ctx)
+	if len(got) != 1 || got[0] != "adaptix_run_command" {
+		t.Errorf("tools = %v, want [adaptix_run_command]", got)
 	}
 }
 
