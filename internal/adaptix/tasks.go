@@ -110,7 +110,7 @@ func (c *Client) GenerateAgent(ctx context.Context, agentName string, listenerNa
 		Config:        config,
 	}
 	var env Envelope
-	if err := c.do(ctx, http.MethodPost, "/agent/generate", req, &env); err != nil {
+	if err := c.doWithLimit(ctx, http.MethodPost, "/agent/generate", req, &env, maxAgentGenerateResponseBytes); err != nil {
 		return nil, err
 	}
 	if !env.OK {

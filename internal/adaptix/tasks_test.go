@@ -1,6 +1,7 @@
 package adaptix
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -202,6 +203,66 @@ func TestGenerateAgentRequestAndDecode(t *testing.T) {
 func mustJSONString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func TestGenerateAgentAcceptsLargeResponse(t *testing.T) {
+	filename := "large_agent.bin"
+	// 6.5 MB decoded becomes ~8.67 MB of base64 text, exceeding the default
+	// 8 MiB response cap for ordinary endpoints.
+	content := bytes.Repeat([]byte{0xab, 0xcd, 0xef, 0x01}, 1_625_000)
+	encoded := base64.StdEncoding.EncodeToString([]byte(filename)) + ":" + base64.StdEncoding.EncodeToString(content)
+	response := `{"message":` + mustJSONString(encoded) + `,"ok":true}`
+	if int64(len(response)) <= maxResponseBytes {
+		t.Fatalf("test response length = %d, want > default maxResponseBytes=%d", len(response), maxResponseBytes)
+	}
+	if int64(len(response)) > maxAgentGenerateResponseBytes {
+		t.Fatalf("test response length = %d, want <= maxAgentGenerateResponseBytes=%d", len(response), maxAgentGenerateResponseBytes)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc(testEndpoint+"/login", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, `{"access_token":"access-1","refresh_token":"refresh-1"}`)
+	})
+	mux.HandleFunc(testEndpoint+"/agent/generate", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, response)
+	})
+	srv, cert := newTLSServer(t, mux)
+	client := newTestClient(t, srv, cert)
+
+	agent, err := client.GenerateAgent(context.Background(), "gopher", []string{"http1"}, `{"os":"linux"}`)
+	if err != nil {
+		t.Fatalf("GenerateAgent() error = %v", err)
+	}
+	if agent.Filename != filename {
+		t.Errorf("Filename = %q, want %q", agent.Filename, filename)
+	}
+	if len(agent.Content) != len(content) {
+		t.Fatalf("Content length = %d, want %d", len(agent.Content), len(content))
+	}
+	if !bytes.Equal(agent.Content, content) {
+		t.Error("decoded agent content differs from original")
+	}
+}
+
+func TestGenerateAgentResponseLimitEnforced(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc(testEndpoint+"/login", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, `{"access_token":"access-1","refresh_token":"refresh-1"}`)
+	})
+	mux.HandleFunc(testEndpoint+"/agent/generate", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, `{"ok":true,"message":"`+strings.Repeat("A", 128)+`"}`)
+	})
+	srv, cert := newTLSServer(t, mux)
+	client := newTestClient(t, srv, cert)
+
+	var env Envelope
+	err := client.doWithLimit(context.Background(), http.MethodPost, "/agent/generate", map[string]any{}, &env, 64)
+	if !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("doWithLimit() error = %v, want ErrResponseTooLarge", err)
+	}
+	if !strings.Contains(err.Error(), "exceeded 64 bytes") {
+		t.Errorf("error = %q, want enforced custom limit in message", err)
+	}
 }
 
 func TestGenerateAgentRejectsMalformedResponses(t *testing.T) {
