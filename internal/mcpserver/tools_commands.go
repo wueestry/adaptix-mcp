@@ -98,7 +98,7 @@ func (t *tools) fitCommandOutput(out *runCommandOutput) {
 			}
 			over := len(b) - t.f.maxOutput
 			next := limit - over - 32
-			if next < 0 {
+			if next < 1 {
 				out.Message = ""
 				break
 			}
@@ -129,6 +129,15 @@ func (t *tools) runCommand(ctx context.Context, _ *mcp.CallToolRequest, in runCo
 	}
 	timeout := t.effectiveCommandTimeout(in.TimeoutSec)
 
+	// Serialize calls for the same agent+cmdline. Adaptix does not return a
+	// task id at dispatch, so concurrent identical commands would otherwise
+	// race to claim the same completed task.
+	st := t.commands.state(commandKey(agentID, cmdline))
+	if err := st.lock(ctx); err != nil {
+		return nil, runCommandOutput{}, err
+	}
+	defer st.unlock()
+
 	// Snapshot the newest completed task ids before dispatching so a
 	// pre-existing task with the same command line is never mistaken for the
 	// command we are about to send.
@@ -141,6 +150,18 @@ func (t *tools) runCommand(ctx context.Context, _ *mcp.CallToolRequest, in runCo
 		if task.TaskID != "" {
 			baseline[task.TaskID] = true
 		}
+		if task.TaskID == "" || strings.TrimSpace(task.CmdLine) != cmdline {
+			continue
+		}
+		// If an earlier call for this key stopped waiting (timeout,
+		// cancellation, wait=false), its task may have completed by now.
+		// Reconcile it here so it is not mistaken for our own result.
+		if !st.seen[task.TaskID] {
+			st.seen[task.TaskID] = true
+			if st.orphans > 0 {
+				st.orphans--
+			}
+		}
 	}
 
 	if err := t.api.ExecuteCommand(ctx, payload); err != nil {
@@ -148,6 +169,9 @@ func (t *tools) runCommand(ctx context.Context, _ *mcp.CallToolRequest, in runCo
 	}
 
 	if !wait {
+		// The dispatch is outstanding; a later call for this key must not
+		// claim its result.
+		st.orphans++
 		out := runCommandOutput{
 			Completed: false,
 			TimedOut:  false,
@@ -157,10 +181,19 @@ func (t *tools) runCommand(ctx context.Context, _ *mcp.CallToolRequest, in runCo
 		return t.f.result(out), out, nil
 	}
 
-	return t.waitForCommand(ctx, agentID, cmdline, timeout, baseline)
+	return t.waitForCommand(ctx, agentID, cmdline, timeout, baseline, st)
 }
 
-func (t *tools) waitForCommand(ctx context.Context, agentID, cmdline string, timeout time.Duration, baseline map[string]bool) (*mcp.CallToolResult, runCommandOutput, error) {
+func (t *tools) waitForCommand(ctx context.Context, agentID, cmdline string, timeout time.Duration, baseline map[string]bool, st *commandKeyState) (*mcp.CallToolResult, runCommandOutput, error) {
+	// Any return without claiming a task (timeout, cancellation, poll error)
+	// leaves this dispatch outstanding as an orphan for future calls to skip.
+	claimed := false
+	defer func() {
+		if !claimed {
+			st.orphans++
+		}
+	}()
+
 	pollCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -179,7 +212,8 @@ func (t *tools) waitForCommand(ctx context.Context, agentID, cmdline string, tim
 			Completed: false,
 			TimedOut:  true,
 			Message:   fmt.Sprintf("no matching completed task within %s", timeout),
-			Hint:      fmt.Sprintf("call adaptix_get_agent_tasks with agent_id %q to check for output later", agentID),
+			Hint: fmt.Sprintf("call adaptix_get_agent_tasks with agent_id %q to check for output later; "+
+				"commands handled locally by the teamserver may never appear in the completed-task list", agentID),
 		}
 		t.fitCommandOutput(&out)
 		return t.f.result(out), out, nil
@@ -198,7 +232,7 @@ func (t *tools) waitForCommand(ctx context.Context, agentID, cmdline string, tim
 		}
 
 		for _, task := range tasks {
-			if task.TaskID == "" || baseline[task.TaskID] {
+			if task.TaskID == "" || baseline[task.TaskID] || st.seen[task.TaskID] {
 				continue
 			}
 			if strings.TrimSpace(task.CmdLine) != cmdline {
@@ -208,6 +242,16 @@ func (t *tools) waitForCommand(ctx context.Context, agentID, cmdline string, tim
 				knownTaskID = task.TaskID
 				continue
 			}
+			if st.orphans > 0 {
+				// This completion belongs to an earlier call for the same
+				// key that stopped waiting (timeout, cancellation or
+				// wait=false). Account for it and keep waiting for our task.
+				st.seen[task.TaskID] = true
+				st.orphans--
+				continue
+			}
+			st.seen[task.TaskID] = true
+			claimed = true
 			out := runCommandOutput{
 				TaskID:    task.TaskID,
 				Completed: true,
@@ -238,8 +282,10 @@ func registerCommandTools(srv *mcp.Server, g *gate, t *tools) {
 			"When wait is true (default) it snapshots existing completed tasks, polls every 0.75s until a new " +
 			"completed task with the same cmdline appears, and returns task_id, completed, timed_out, message " +
 			"and output capped to the configured output limit. On timeout it returns timed_out=true with a hint " +
-			"to call adaptix_get_agent_tasks. wait=false returns after dispatch. Output is not redacted. " +
-			"Runs code on a target: destructive action.",
+			"to call adaptix_get_agent_tasks; commands handled locally by an extender may never appear in the " +
+			"completed-task list and will time out. wait=false returns after dispatch. Calls with the same " +
+			"agent_id and cmdline are serialized so each dispatch claims its own completed task. Output is not " +
+			"redacted and may include credentials dumped by the command. Runs code on a target: destructive action.",
 		Annotations: &mcp.ToolAnnotations{
 			ReadOnlyHint:    false,
 			DestructiveHint: boolPtr(true),

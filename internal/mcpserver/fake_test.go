@@ -32,6 +32,9 @@ type fakeAPI struct {
 	// ListCompletedTasks call (last entry repeats). Used by run_command tests.
 	taskSequence [][]adaptix.TaskRecord
 	taskCall     int
+	// tasksFunc, when non-nil, overrides taskSequence/tasks and receives the
+	// zero-based ListCompletedTasks call index.
+	tasksFunc func(call int) []adaptix.TaskRecord
 
 	executeRequests []adaptix.ExecuteCommandRequest
 	executeErr      error
@@ -66,13 +69,16 @@ func (f *fakeAPI) ListCompletedTasks(_ context.Context, agentID string, limit, o
 	f.taskLimit = limit
 	f.taskOffset = offset
 	var tasks []adaptix.TaskRecord
-	if len(f.taskSequence) > 0 {
+	switch {
+	case f.tasksFunc != nil:
+		tasks = f.tasksFunc(f.taskCall)
+	case len(f.taskSequence) > 0:
 		idx := f.taskCall
 		if idx >= len(f.taskSequence) {
 			idx = len(f.taskSequence) - 1
 		}
 		tasks = f.taskSequence[idx]
-	} else {
+	default:
 		tasks = f.tasks
 	}
 	f.taskCall++

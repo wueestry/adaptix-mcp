@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -423,6 +425,163 @@ func TestRunCommandContextCancellation(t *testing.T) {
 	if len(fake.executeRequests) != 1 {
 		t.Errorf("execute requests = %d, want 1", len(fake.executeRequests))
 	}
+}
+
+func TestRunCommandConcurrentSameCommandGetDistinctTasks(t *testing.T) {
+	api := &liveCommandAPI{fakeAPI: &fakeAPI{}}
+	tl := testTools(api, config.Config{CommandTimeout: time.Second})
+	tl.pollInterval = time.Millisecond
+
+	type callResult struct {
+		out runCommandOutput
+		err error
+	}
+	start := make(chan struct{})
+	results := make(chan callResult, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			<-start
+			_, out, err := tl.runCommand(context.Background(), nil, runCommandInput{
+				AgentID: "agent-1",
+				CmdLine: "shell whoami",
+			})
+			results <- callResult{out: out, err: err}
+		}()
+	}
+	close(start)
+
+	seen := make(map[string]bool)
+	for i := 0; i < 2; i++ {
+		r := <-results
+		if r.err != nil {
+			t.Fatalf("concurrent runCommand error = %v", r.err)
+		}
+		if !r.out.Completed || r.out.TimedOut {
+			t.Fatalf("concurrent output = %+v, want completed", r.out)
+		}
+		if r.out.TaskID == "" || seen[r.out.TaskID] {
+			t.Fatalf("task %q was attributed to more than one call (outputs: %+v)", r.out.TaskID, r.out)
+		}
+		seen[r.out.TaskID] = true
+		wantOutput := "output-" + strings.TrimPrefix(r.out.TaskID, "task-")
+		if r.out.Output != wantOutput {
+			t.Errorf("task %q returned output %q, want %q", r.out.TaskID, r.out.Output, wantOutput)
+		}
+	}
+	if len(seen) != 2 {
+		t.Errorf("distinct task ids = %d, want 2", len(seen))
+	}
+	if api.dispatchCount() != 2 {
+		t.Errorf("dispatches = %d, want 2", api.dispatchCount())
+	}
+}
+
+func TestRunCommandSkipsOrphanFromTimedOutCall(t *testing.T) {
+	oldOrphan := adaptix.TaskRecord{
+		TaskID:    "task-old-orphan",
+		CmdLine:   "shell id",
+		Message:   "old",
+		ClearText: "old output",
+		Completed: true,
+	}
+	newTask := adaptix.TaskRecord{
+		TaskID:    "task-new",
+		CmdLine:   "shell id",
+		Message:   "new",
+		ClearText: "new output",
+		Completed: true,
+	}
+
+	var (
+		mu    sync.Mutex
+		phase int
+		calls int
+	)
+	fake := &fakeAPI{}
+	fake.tasksFunc = func(call int) []adaptix.TaskRecord {
+		mu.Lock()
+		defer mu.Unlock()
+		if phase == 0 {
+			return nil // timing-out call never sees a task
+		}
+		calls++
+		switch calls {
+		case 1: // retry baseline snapshot: orphan has not completed yet
+			return nil
+		case 2: // retry poll 1: the timed-out call's task completes first
+			return []adaptix.TaskRecord{oldOrphan}
+		default: // retry poll 2+: own task appears
+			return []adaptix.TaskRecord{newTask, oldOrphan}
+		}
+	}
+
+	tl := testTools(fake, config.Config{CommandTimeout: 20 * time.Millisecond})
+	tl.pollInterval = time.Millisecond
+
+	_, first, err := tl.runCommand(context.Background(), nil, runCommandInput{AgentID: "agent-1", CmdLine: "shell id"})
+	if err != nil {
+		t.Fatalf("first runCommand() error = %v", err)
+	}
+	if !first.TimedOut || first.TaskID != "" {
+		t.Fatalf("first runCommand() = %+v, want timeout with no task", first)
+	}
+
+	mu.Lock()
+	phase = 1
+	calls = 0
+	mu.Unlock()
+	tl.commandTimeout = time.Second
+
+	_, second, err := tl.runCommand(context.Background(), nil, runCommandInput{AgentID: "agent-1", CmdLine: "shell id"})
+	if err != nil {
+		t.Fatalf("retry runCommand() error = %v", err)
+	}
+	if !second.Completed || second.TaskID != "task-new" || second.Output != "new output" {
+		t.Errorf("retry output = %+v, want task-new/new output (not the orphaned task-old-orphan)", second)
+	}
+}
+
+// liveCommandAPI simulates an agent that completes each dispatched command
+// immediately, making completed tasks visible newest-first.
+type liveCommandAPI struct {
+	*fakeAPI
+	mu        sync.Mutex
+	seq       int
+	completed []adaptix.TaskRecord
+}
+
+func (a *liveCommandAPI) ExecuteCommand(_ context.Context, payload adaptix.ExecuteCommandRequest) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.seq++
+	task := adaptix.TaskRecord{
+		TaskID:    fmt.Sprintf("task-%d", a.seq),
+		CmdLine:   payload.CmdLine,
+		Message:   "ok",
+		ClearText: fmt.Sprintf("output-%d", a.seq),
+		Completed: true,
+	}
+	a.completed = append([]adaptix.TaskRecord{task}, a.completed...)
+	return nil
+}
+
+func (a *liveCommandAPI) ListCompletedTasks(_ context.Context, _ string, limit, offset int) ([]adaptix.TaskRecord, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if offset >= len(a.completed) {
+		return nil, nil
+	}
+	end := offset + limit
+	if end > len(a.completed) {
+		end = len(a.completed)
+	}
+	return append([]adaptix.TaskRecord(nil), a.completed[offset:end]...), nil
+}
+
+func (a *liveCommandAPI) dispatchCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.seq
 }
 
 func TestRunCommandThroughMCPSessionAndReadOnlyGate(t *testing.T) {
