@@ -21,8 +21,8 @@ var (
 	// with context.DeadlineExceeded so either can be checked with errors.Is.
 	ErrTimeout = errors.New("adaptix: request timed out")
 
-	// ErrResponseTooLarge indicates that a response body exceeded the
-	// configured output limit plus the small read headroom and was aborted.
+	// ErrResponseTooLarge indicates that a response body exceeded
+	// maxResponseBytes and was aborted.
 	ErrResponseTooLarge = errors.New("adaptix: response too large")
 )
 

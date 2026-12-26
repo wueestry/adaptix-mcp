@@ -18,7 +18,6 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -37,9 +36,11 @@ const (
 	// earlier than expiry rather than relying on the server's longer default.
 	unknownTokenLifetime = 30 * time.Minute
 
-	// responseHeadroom is the extra amount read beyond the configured output
-	// limit before a response is rejected as too large.
-	responseHeadroom = 4096
+	// maxResponseBytes is the hard cap on a single HTTP response body. It is
+	// deliberately much larger than config.MaxOutput, which limits only what
+	// tools return to the model, so that list endpoints can be fetched and
+	// trimmed by the tool layer instead of failing as oversized.
+	maxResponseBytes int64 = 8 << 20
 
 	// errorSnippetLimit bounds the response excerpt included in HTTPError.
 	errorSnippetLimit = 200
@@ -48,17 +49,19 @@ const (
 // Client is an authenticated Adaptix teamserver REST API client. It is safe
 // for concurrent use.
 type Client struct {
-	baseURL   string
-	user      string
-	pass      string
-	version   string
-	maxOutput int
-	http      *http.Client
+	baseURL string
+	user    string
+	pass    string
+	version string
+	http    *http.Client
 
 	// now is time.Now in production and injectable in tests.
 	now func() time.Time
 
-	mu           sync.Mutex
+	// tokenGate is a one-slot semaphore that serializes login/refresh and
+	// guards the token fields. A channel is used instead of sync.Mutex so
+	// callers waiting for the lock also honor their context deadline.
+	tokenGate    chan struct{}
 	accessToken  string
 	refreshToken string
 	accessExp    time.Time
@@ -107,22 +110,24 @@ func New(cfg config.Config) (*Client, error) {
 	if timeout <= 0 {
 		timeout = config.DefaultRequestTimeout
 	}
-	maxOutput := cfg.MaxOutput
-	if maxOutput <= 0 {
-		maxOutput = config.DefaultMaxOutput
-	}
 
 	return &Client{
-		baseURL:   base,
-		user:      cfg.User,
-		pass:      cfg.Pass,
-		version:   cfg.Version,
-		maxOutput: maxOutput,
+		baseURL: base,
+		user:    cfg.User,
+		pass:    cfg.Pass,
+		version: cfg.Version,
 		http: &http.Client{
 			Timeout:   timeout,
 			Transport: transport,
+			// API routes do not use redirects. Refusing to follow them
+			// prevents the login body (password) or Authorization header from
+			// being forwarded to another URL, including over plain HTTP.
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
-		now: time.Now,
+		now:       time.Now,
+		tokenGate: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -133,20 +138,40 @@ type response struct {
 	body   []byte
 }
 
+// lockTokens acquires the token gate, aborting when ctx is done. The gate
+// serializes login and refresh across concurrent callers.
+func (c *Client) lockTokens(ctx context.Context) error {
+	select {
+	case c.tokenGate <- struct{}{}:
+	case <-ctx.Done():
+		return wrapTransportError(ctx.Err())
+	}
+	if err := ctx.Err(); err != nil {
+		<-c.tokenGate
+		return wrapTransportError(err)
+	}
+	return nil
+}
+
+func (c *Client) unlockTokens() { <-c.tokenGate }
+
 // accessTokenFor returns a usable access token, logging in on first use and
 // refreshing proactively when the token is within refreshMargin of expiry.
-// Login and refresh are serialized by c.mu.
+// Login and refresh are serialized by tokenGate.
 func (c *Client) accessTokenFor(ctx context.Context) (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if err := c.lockTokens(ctx); err != nil {
+		return "", err
+	}
+	defer c.unlockTokens()
 
 	if c.accessToken == "" {
 		if err := c.loginLocked(ctx); err != nil {
 			return "", err
 		}
+		return c.accessToken, nil
 	}
 	if !c.accessExp.IsZero() && !c.now().Add(refreshMargin).Before(c.accessExp) {
-		if err := c.refreshLocked(ctx); err != nil {
+		if err := c.refreshOrLoginLocked(ctx); err != nil {
 			return "", err
 		}
 	}
@@ -225,15 +250,42 @@ func (c *Client) refreshLocked(ctx context.Context) error {
 	return nil
 }
 
+// refreshOrLoginLocked refreshes the access token. If the server rejects the
+// refresh token, both tokens are cleared and a single fresh login is
+// attempted: Adaptix creates new signing keys on every teamserver start and
+// refresh tokens expire, so old tokens can become unusable while credentials
+// remain valid. Transport errors and timeouts leave the tokens intact and are
+// returned without attempting a login. Caller must hold tokenGate.
+func (c *Client) refreshOrLoginLocked(ctx context.Context) error {
+	err := c.refreshLocked(ctx)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, ErrAuth) {
+		return err
+	}
+	c.clearTokensLocked()
+	return c.loginLocked(ctx)
+}
+
+func (c *Client) clearTokensLocked() {
+	c.accessToken = ""
+	c.refreshToken = ""
+	c.accessExp = time.Time{}
+}
+
 // refreshAfterUnauthorized refreshes unless another goroutine already
-// replaced failedToken while this caller was waiting for the lock.
+// replaced failedToken while this caller was waiting for the gate. It also
+// logs in again when a rejected refresh has left the client without tokens.
 func (c *Client) refreshAfterUnauthorized(ctx context.Context, failedToken string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if err := c.lockTokens(ctx); err != nil {
+		return err
+	}
+	defer c.unlockTokens()
 	if c.accessToken != "" && c.accessToken != failedToken {
 		return nil
 	}
-	return c.refreshLocked(ctx)
+	return c.refreshOrLoginLocked(ctx)
 }
 
 // expiryForLocked derives the access token expiry from its JWT exp claim,
@@ -272,8 +324,11 @@ func jwtExpiry(token string) (time.Time, bool) {
 // do performs an authenticated API request.
 //
 // Request bodies are JSON-marshaled. Responses with HTTP 401/403, or with
-// Adaptix's non-JSON 404 error page (the server's default response for an
-// invalid or expired token), trigger one token refresh and one retry.
+// Adaptix's non-JSON error page (the server's configurable response for an
+// invalid or expired token), trigger one token refresh and one retry. If the
+// refresh token itself is rejected, the client clears its tokens and logs in
+// again once before retrying; timeouts and network errors do not trigger a
+// re-login.
 //
 // For 2xx responses an {"ok": false, "message": "..."} envelope becomes an
 // *APIError. Otherwise the raw JSON body is decoded into out when out is not
@@ -345,7 +400,7 @@ func (c *Client) rawRequest(ctx context.Context, method, path string, body []byt
 	}
 	defer httpResp.Body.Close()
 
-	limit := int64(c.maxOutput) + responseHeadroom
+	limit := maxResponseBytes
 	data, err := io.ReadAll(io.LimitReader(httpResp.Body, limit+1))
 	if err != nil {
 		return response{}, wrapTransportError(err)
@@ -385,17 +440,25 @@ func (c *Client) decodeResponse(method, path string, resp response, out any) err
 
 // isAuthFailure reports whether resp looks like an access token rejection.
 // Adaptix's ValidateAccessToken middleware reports failure via the configured
-// error page (HTTP 404, HTML, by default in profile.yaml) rather than 401, so
-// a non-JSON 404 is treated as a possible auth failure too.
+// error page (HttpServer.error.status/page in profile.yaml), whose status is
+// configurable and whose content is HTML/non-JSON by default. API endpoints
+// return JSON, so any non-JSON 4xx/5xx response is treated as a possible auth
+// failure in addition to HTTP 401/403.
 func isAuthFailure(resp response) bool {
-	switch resp.status {
-	case http.StatusUnauthorized, http.StatusForbidden:
+	if resp.status == http.StatusUnauthorized || resp.status == http.StatusForbidden {
 		return true
-	case http.StatusNotFound:
-		return !strings.Contains(strings.ToLower(resp.header.Get("Content-Type")), "json")
-	default:
+	}
+	// Success and redirect responses are never auth failures (redirects are
+	// returned as-is because the client refuses to follow them).
+	if resp.status < 400 {
 		return false
 	}
+	return !isJSONContentType(resp.header.Get("Content-Type"))
+}
+
+func isJSONContentType(contentType string) bool {
+	ct := strings.ToLower(contentType)
+	return strings.Contains(ct, "application/json") || strings.Contains(ct, "+json")
 }
 
 // parseEnvelope reports whether data is a JSON object containing a boolean

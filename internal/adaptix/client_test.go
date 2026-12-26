@@ -302,12 +302,25 @@ func TestUnauthorizedAfterRefreshReturnsErrAuth(t *testing.T) {
 func TestRefreshFailureReturnsErrAuth(t *testing.T) {
 	var (
 		mu          sync.Mutex
+		loginHits   int
 		refreshHits int
 		listHits    int
 	)
 	mux := http.NewServeMux()
 	mux.HandleFunc(testEndpoint+"/login", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, `{"access_token":"access-1","refresh_token":"refresh-1"}`)
+		mu.Lock()
+		loginHits++
+		n := loginHits
+		mu.Unlock()
+		if n == 1 {
+			writeJSON(w, http.StatusOK, `{"access_token":"access-1","refresh_token":"refresh-1"}`)
+			return
+		}
+		// The fresh login after the rejected refresh also fails (e.g. the
+		// operator password was rotated).
+		w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, "<html>404 not found</html>")
 	})
 	mux.HandleFunc(testEndpoint+"/refresh", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -333,11 +346,208 @@ func TestRefreshFailureReturnsErrAuth(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
+	if loginHits != 2 {
+		t.Errorf("login hits = %d, want 2 (initial login + one re-login after rejected refresh)", loginHits)
+	}
 	if refreshHits != 1 {
 		t.Errorf("refresh hits = %d, want 1", refreshHits)
 	}
 	if listHits != 1 {
-		t.Errorf("list hits = %d, want 1 (no retry after failed refresh)", listHits)
+		t.Errorf("list hits = %d, want 1 (no retry after failed re-login)", listHits)
+	}
+	if client.accessToken != "" || client.refreshToken != "" {
+		t.Errorf("tokens not cleared after failed re-login: access=%q refresh=%q", client.accessToken, client.refreshToken)
+	}
+}
+
+func TestRefreshRejectedClearsTokensAndLogsInAgain(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		loginHits   int
+		refreshHits int
+		listAuths   []string
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc(testEndpoint+"/login", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		loginHits++
+		n := loginHits
+		mu.Unlock()
+		if n == 1 {
+			writeJSON(w, http.StatusOK, `{"access_token":"access-1","refresh_token":"refresh-1"}`)
+			return
+		}
+		// A fresh login after a teamserver restart returns new tokens.
+		writeJSON(w, http.StatusOK, `{"access_token":"access-2","refresh_token":"refresh-2"}`)
+	})
+	mux.HandleFunc(testEndpoint+"/refresh", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		refreshHits++
+		mu.Unlock()
+		// Simulates a teamserver restart rotating signing keys: the old
+		// refresh token is no longer accepted.
+		w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, "<html>404 not found</html>")
+	})
+	mux.HandleFunc(testEndpoint+"/agent/list", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auth := r.Header.Get("Authorization")
+		listAuths = append(listAuths, auth)
+		mu.Unlock()
+		if auth == "Bearer access-2" {
+			writeJSON(w, http.StatusOK, `[{"id":"a1"}]`)
+			return
+		}
+		writeJSON(w, http.StatusUnauthorized, `{"message":"expired","ok":false}`)
+	})
+	srv, cert := newTLSServer(t, mux)
+	client := newTestClient(t, srv, cert)
+	ctx := context.Background()
+
+	var out []map[string]any
+	if err := client.do(ctx, http.MethodGet, "/agent/list", nil, &out); err != nil {
+		t.Fatalf("do() error = %v, want success after re-login", err)
+	}
+	if len(out) != 1 || out[0]["id"] != "a1" {
+		t.Errorf("out = %#v, want one agent with id a1", out)
+	}
+
+	// A following call must use the new tokens without another login/refresh.
+	if err := client.do(ctx, http.MethodGet, "/agent/list", nil, nil); err != nil {
+		t.Fatalf("second do() error = %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if loginHits != 2 {
+		t.Errorf("login hits = %d, want 2 (initial + one re-login)", loginHits)
+	}
+	if refreshHits != 1 {
+		t.Errorf("refresh hits = %d, want 1", refreshHits)
+	}
+	if len(listAuths) != 3 || listAuths[0] != "Bearer access-1" || listAuths[1] != "Bearer access-2" || listAuths[2] != "Bearer access-2" {
+		t.Errorf("list auths = %v, want access-1 then access-2 then access-2", listAuths)
+	}
+	if client.accessToken != "access-2" || client.refreshToken != "refresh-2" {
+		t.Errorf("stored tokens = (%q, %q), want (access-2, refresh-2)", client.accessToken, client.refreshToken)
+	}
+}
+
+func TestProactiveRefreshRejectedLogsInAgain(t *testing.T) {
+	base := time.Now().Truncate(time.Second)
+	firstToken := fakeJWT(base.Add(10 * time.Minute))
+	secondToken := fakeJWT(base.Add(2 * time.Hour))
+
+	var (
+		mu          sync.Mutex
+		loginHits   int
+		refreshHits int
+		listAuths   []string
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc(testEndpoint+"/login", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		loginHits++
+		n := loginHits
+		mu.Unlock()
+		if n == 1 {
+			writeJSON(w, http.StatusOK, fmt.Sprintf(`{"access_token":%q,"refresh_token":"refresh-1"}`, firstToken))
+			return
+		}
+		writeJSON(w, http.StatusOK, fmt.Sprintf(`{"access_token":%q,"refresh_token":"refresh-2"}`, secondToken))
+	})
+	mux.HandleFunc(testEndpoint+"/refresh", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		refreshHits++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, "<html>404</html>")
+	})
+	mux.HandleFunc(testEndpoint+"/agent/list", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		listAuths = append(listAuths, r.Header.Get("Authorization"))
+		mu.Unlock()
+		writeJSON(w, http.StatusOK, `[]`)
+	})
+	srv, cert := newTLSServer(t, mux)
+	client := newTestClient(t, srv, cert)
+	client.now = func() time.Time { return base }
+	ctx := context.Background()
+
+	if err := client.do(ctx, http.MethodGet, "/agent/list", nil, nil); err != nil {
+		t.Fatalf("first do() error = %v", err)
+	}
+
+	// Enter the proactive-refresh window; the refresh is rejected, so the
+	// client must clear tokens, log in again, and use the new token.
+	base = base.Add(9*time.Minute + 15*time.Second)
+	if err := client.do(ctx, http.MethodGet, "/agent/list", nil, nil); err != nil {
+		t.Fatalf("second do() error = %v, want success after re-login", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if loginHits != 2 {
+		t.Errorf("login hits = %d, want 2", loginHits)
+	}
+	if refreshHits != 1 {
+		t.Errorf("refresh hits = %d, want 1", refreshHits)
+	}
+	if len(listAuths) != 2 || listAuths[0] != "Bearer "+firstToken || listAuths[1] != "Bearer "+secondToken {
+		t.Errorf("list auths = %v, want first token then second token", listAuths)
+	}
+}
+
+func TestRefreshTimeoutDoesNotRelogin(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		loginHits   int
+		refreshHits int
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc(testEndpoint+"/login", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		loginHits++
+		mu.Unlock()
+		writeJSON(w, http.StatusOK, `{"access_token":"access-1","refresh_token":"refresh-1"}`)
+	})
+	mux.HandleFunc(testEndpoint+"/refresh", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		refreshHits++
+		mu.Unlock()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(300 * time.Millisecond):
+		}
+	})
+	mux.HandleFunc(testEndpoint+"/agent/list", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusUnauthorized, `{"message":"expired","ok":false}`)
+	})
+	srv, cert := newTLSServer(t, mux)
+	cfg := testConfig(srv, cert)
+	cfg.RequestTimeout = 50 * time.Millisecond
+	client, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	err = client.do(context.Background(), http.MethodGet, "/agent/list", nil, nil)
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("do() error = %v, want ErrTimeout", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if loginHits != 1 {
+		t.Errorf("login hits = %d, want 1 (timeout must not trigger re-login)", loginHits)
+	}
+	if refreshHits != 1 {
+		t.Errorf("refresh hits = %d, want 1", refreshHits)
+	}
+	if client.accessToken != "access-1" || client.refreshToken != "refresh-1" {
+		t.Errorf("tokens changed on refresh timeout: access=%q refresh=%q", client.accessToken, client.refreshToken)
 	}
 }
 
@@ -516,9 +726,11 @@ func TestNon2xxReturnsBoundedSnippet(t *testing.T) {
 		mu.Unlock()
 		writeJSON(w, http.StatusOK, `{"access_token":"never"}`)
 	})
-	body := "boom " + strings.Repeat("A", 5000)
+	body := `{"error":"boom ` + strings.Repeat("A", 5000) + `"}`
 	mux.HandleFunc(testEndpoint+"/agent/list", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain")
+		// JSON content type means this is not an Adaptix HTML error page, so
+		// it must not trigger a token refresh.
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = io.WriteString(w, body)
 	})
@@ -559,9 +771,36 @@ func TestNon2xxReturnsBoundedSnippet(t *testing.T) {
 	}
 }
 
+func TestResponseLimitIndependentOfMaxOutput(t *testing.T) {
+	payload := `[{"id":"` + strings.Repeat("x", 20000) + `"}]`
+	mux := http.NewServeMux()
+	mux.HandleFunc(testEndpoint+"/login", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, `{"access_token":"access-1","refresh_token":"refresh-1"}`)
+	})
+	mux.HandleFunc(testEndpoint+"/agent/list", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, payload)
+	})
+	srv, cert := newTLSServer(t, mux)
+
+	cfg := testConfig(srv, cert)
+	cfg.MaxOutput = 64 // model-facing limit much smaller than the HTTP response
+	client, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	var out []map[string]any
+	if err := client.do(context.Background(), http.MethodGet, "/agent/list", nil, &out); err != nil {
+		t.Fatalf("do() error = %v, want %d-byte response accepted regardless of MaxOutput=%d", err, len(payload), cfg.MaxOutput)
+	}
+	if len(out) != 1 || out[0]["id"] != strings.Repeat("x", 20000) {
+		t.Errorf("out = %#v, want one item with the full payload", out)
+	}
+}
+
 func TestOversizedResponse(t *testing.T) {
-	const maxOutput = 64
-	limit := maxOutput + responseHeadroom
+	limit := int(maxResponseBytes)
 
 	tests := []struct {
 		name    string
@@ -593,15 +832,10 @@ func TestOversizedResponse(t *testing.T) {
 			})
 			srv, cert := newTLSServer(t, mux)
 
-			cfg := testConfig(srv, cert)
-			cfg.MaxOutput = maxOutput
-			client, err := New(cfg)
-			if err != nil {
-				t.Fatalf("New() error = %v", err)
-			}
+			client := newTestClient(t, srv, cert)
 
 			var out []any
-			err = client.do(context.Background(), http.MethodGet, "/agent/list", nil, &out)
+			err := client.do(context.Background(), http.MethodGet, "/agent/list", nil, &out)
 			if tt.wantErr {
 				if !errors.Is(err, ErrResponseTooLarge) {
 					t.Fatalf("do() error = %v, want ErrResponseTooLarge", err)
@@ -835,6 +1069,58 @@ func TestOpaqueTokenFallbackLifetime(t *testing.T) {
 	}
 }
 
+func TestCustomErrorStatusHTMLTriggersRefresh(t *testing.T) {
+	// Adaptix's error page status is configurable via HttpServer.error.status,
+	// so auth rejections do not have to be 404 (or any fixed status).
+	var (
+		mu          sync.Mutex
+		refreshHits int
+		listAuths   []string
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc(testEndpoint+"/login", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, `{"access_token":"access-1","refresh_token":"refresh-1"}`)
+	})
+	mux.HandleFunc(testEndpoint+"/refresh", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		refreshHits++
+		mu.Unlock()
+		writeJSON(w, http.StatusOK, `{"access_token":"access-2"}`)
+	})
+	mux.HandleFunc(testEndpoint+"/agent/list", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auth := r.Header.Get("Authorization")
+		listAuths = append(listAuths, auth)
+		mu.Unlock()
+		if auth == "Bearer access-1" {
+			w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+			w.WriteHeader(http.StatusTeapot) // 418: custom configured error page status
+			_, _ = io.WriteString(w, "<html>custom error page</html>")
+			return
+		}
+		writeJSON(w, http.StatusOK, `[{"id":"a1"}]`)
+	})
+	srv, cert := newTLSServer(t, mux)
+	client := newTestClient(t, srv, cert)
+
+	var out []map[string]any
+	if err := client.do(context.Background(), http.MethodGet, "/agent/list", nil, &out); err != nil {
+		t.Fatalf("do() error = %v, want custom HTML error status to trigger refresh and succeed", err)
+	}
+	if len(out) != 1 {
+		t.Errorf("out = %#v, want one item", out)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if refreshHits != 1 {
+		t.Errorf("refresh hits = %d, want 1", refreshHits)
+	}
+	if len(listAuths) != 2 || listAuths[1] != "Bearer access-2" {
+		t.Errorf("list auths = %v, want retry with Bearer access-2", listAuths)
+	}
+}
+
 func TestConcurrentRequestsLoginOnce(t *testing.T) {
 	var (
 		mu        sync.Mutex
@@ -881,6 +1167,121 @@ func TestConcurrentRequestsLoginOnce(t *testing.T) {
 	if loginHits != 1 {
 		t.Errorf("login hits = %d, want 1 (login must be serialized)", loginHits)
 	}
+}
+
+func TestWaitingForLoginLockHonorsContextDeadline(t *testing.T) {
+	loginStarted := make(chan struct{})
+	releaseLogin := make(chan struct{})
+	var startedOnce sync.Once
+
+	mux := http.NewServeMux()
+	mux.HandleFunc(testEndpoint+"/login", func(w http.ResponseWriter, r *http.Request) {
+		startedOnce.Do(func() { close(loginStarted) })
+		<-releaseLogin
+		writeJSON(w, http.StatusOK, `{"access_token":"access-1","refresh_token":"refresh-1"}`)
+	})
+	mux.HandleFunc(testEndpoint+"/agent/list", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, `[]`)
+	})
+	srv, cert := newTLSServer(t, mux)
+	client := newTestClient(t, srv, cert)
+
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- client.do(context.Background(), http.MethodGet, "/agent/list", nil, nil)
+	}()
+
+	select {
+	case <-loginStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first call never started its login request")
+	}
+
+	// The first caller holds the token gate while its login is in flight.
+	// This caller must give up at its own deadline instead of waiting.
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	secondDone := make(chan error, 1)
+	go func() {
+		secondDone <- client.do(ctx, http.MethodGet, "/agent/list", nil, nil)
+	}()
+
+	var secondErr error
+	select {
+	case secondErr = <-secondDone:
+	case <-time.After(2 * time.Second):
+		close(releaseLogin) // let the blocked login finish so cleanup can complete
+		t.Fatal("second call waited for the login lock instead of honoring its context deadline")
+	}
+	if !errors.Is(secondErr, ErrTimeout) {
+		t.Errorf("second do() error = %v, want ErrTimeout", secondErr)
+	}
+	if !errors.Is(secondErr, context.DeadlineExceeded) {
+		t.Errorf("second do() error = %v, want context.DeadlineExceeded", secondErr)
+	}
+
+	close(releaseLogin)
+	if err := <-firstDone; err != nil {
+		t.Errorf("first do() error = %v, want success", err)
+	}
+}
+
+func TestRedirectsAreNotFollowed(t *testing.T) {
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	t.Run("login redirect does not forward credentials", func(t *testing.T) {
+		var loginHits atomic.Int32
+		srv, cert := newTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			loginHits.Add(1)
+			http.Redirect(w, r, target.URL+"/collect", http.StatusTemporaryRedirect) // 307
+		}))
+		client := newTestClient(t, srv, cert)
+
+		err := client.do(context.Background(), http.MethodGet, "/agent/list", nil, nil)
+		if !errors.Is(err, ErrAuth) {
+			t.Errorf("do() error = %v, want ErrAuth from rejected login (HTTP 307)", err)
+		}
+		if loginHits.Load() != 1 {
+			t.Errorf("login hits = %d, want 1", loginHits.Load())
+		}
+		if targetHits.Load() != 0 {
+			t.Errorf("redirect target received %d request(s); login body must not be forwarded", targetHits.Load())
+		}
+	})
+
+	t.Run("api redirect does not forward bearer token", func(t *testing.T) {
+		var refreshHits atomic.Int32
+		mux := http.NewServeMux()
+		mux.HandleFunc(testEndpoint+"/login", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, `{"access_token":"access-1","refresh_token":"refresh-1"}`)
+		})
+		mux.HandleFunc(testEndpoint+"/refresh", func(w http.ResponseWriter, r *http.Request) {
+			refreshHits.Add(1)
+			writeJSON(w, http.StatusOK, `{"access_token":"never"}`)
+		})
+		mux.HandleFunc(testEndpoint+"/agent/list", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, target.URL+"/collect", http.StatusFound) // 302
+		})
+		srv, cert := newTLSServer(t, mux)
+		client := newTestClient(t, srv, cert)
+
+		err := client.do(context.Background(), http.MethodGet, "/agent/list", nil, nil)
+		var httpErr *HTTPError
+		if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusFound {
+			t.Errorf("do() error = %v, want *HTTPError with status 302", err)
+		}
+		if refreshHits.Load() != 0 {
+			t.Errorf("refresh hits = %d, want 0 for a redirect response", refreshHits.Load())
+		}
+		if targetHits.Load() != 0 {
+			t.Errorf("redirect target received %d request(s); Authorization header must not be forwarded", targetHits.Load())
+		}
+	})
 }
 
 func TestTimeoutErrors(t *testing.T) {
