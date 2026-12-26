@@ -1,1 +1,64 @@
 # adaptix-mcp
+
+An [MCP](https://modelcontextprotocol.io) server for the [AdaptixC2](https://github.com/Adaptix-Framework/AdaptixC2) teamserver. It runs as a standalone Go binary and talks to the teamserver's existing HTTPS REST API over stdio, so nothing in AdaptixC2 needs to change.
+
+> **Authorized testing only.** This project is intended for authorized security testing and red team operations. Use it only against systems you are permitted to test.
+
+## Status
+
+Bootstrap stage: the server starts over stdio with validated configuration and advertises zero tools. Tools are added in follow-up issues.
+
+## Requirements
+
+- Go 1.27 or newer to build
+- A running AdaptixC2 v1.2 teamserver reachable over HTTPS
+
+## Build and run
+
+```sh
+make build            # produces bin/adaptix-mcp with a version stamped from git
+cp .env.example .env  # edit with your teamserver URL and credentials
+set -a; . ./.env; set +a
+./bin/adaptix-mcp
+```
+
+Running the binary directly starts the MCP server on **stdio**. Logs go to stderr, stdout carries only MCP protocol traffic.
+
+### Try it with MCP Inspector
+
+```sh
+set -a; . ./.env; set +a
+npx @modelcontextprotocol/inspector ./bin/adaptix-mcp
+```
+
+The Inspector should connect, report the server name `adaptix-mcp` and its version, and list zero tools at this stage.
+
+## Configuration
+
+Environment variables can be overridden by flags on the command line (`url`, `user`, `pass`, `version`, `ca`, `insecure`, `read-only`).
+
+| Variable | Flag | Default | Description |
+| --- | --- | --- | --- |
+| `ADAPTIX_URL` | `-url` | required | Full teamserver API base URL including endpoint prefix, e.g. `https://127.0.0.1:4321/endpoint`. Must be an absolute `http`/`https` URL with a host, without query or fragment. |
+| `ADAPTIX_USER` | `-user` | empty | Operator username. May be empty when the teamserver runs with `only_password`. |
+| `ADAPTIX_PASS` | `-pass` | required | Operator password. |
+| `ADAPTIX_VERSION` | `-version` | `v1.2` | Client version string sent in the login body. |
+| `ADAPTIX_CA_CERT` | `-ca` | empty | Path to a PEM certificate or bundle used to verify the teamserver TLS certificate. Recommended for Adaptix's self-signed `server.rsa.crt`. |
+| `ADAPTIX_INSECURE_TLS` | `-insecure` | `false` | Skip TLS certificate verification. Lab use only. |
+| `ADAPTIX_REQUEST_TIMEOUT` | — | `30s` | Per-request HTTP timeout. |
+| `ADAPTIX_COMMAND_TIMEOUT` | — | `120s` | Default maximum time `run_command` waits for task output. |
+| `ADAPTIX_MAX_OUTPUT` | — | `32768` | Maximum bytes of tool output returned to the model. |
+| `ADAPTIX_READ_ONLY` | `-read-only` | `false` | Register only tools annotated as read-only. |
+| `ADAPTIX_TOOLS` | — | empty | Optional comma-separated allowlist of exact tool names. Empty means all tools allowed by `ADAPTIX_READ_ONLY`. |
+| `ADAPTIX_OUTPUT_DIR` | — | `./out` | Directory where generated agent binaries are written. |
+
+Flags take precedence over environment variables. Run `./bin/adaptix-mcp -h` for the flag reference.
+
+## Development
+
+```sh
+make test   # go test ./... -race
+make vet    # go vet ./...
+```
+
+`go test` includes an end-to-end test that builds the binary and connects to it over stdio as an MCP client.
