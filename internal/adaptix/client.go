@@ -36,11 +36,18 @@ const (
 	// earlier than expiry rather than relying on the server's longer default.
 	unknownTokenLifetime = 30 * time.Minute
 
-	// maxResponseBytes is the hard cap on a single HTTP response body. It is
-	// deliberately much larger than config.MaxOutput, which limits only what
-	// tools return to the model, so that list endpoints can be fetched and
-	// trimmed by the tool layer instead of failing as oversized.
+	// maxResponseBytes is the default hard cap on a single HTTP response body.
+	// It is deliberately much larger than config.MaxOutput, which limits only
+	// what tools return to the model, so that list endpoints can be fetched
+	// and trimmed by the tool layer instead of failing as oversized.
 	maxResponseBytes int64 = 8 << 20
+
+	// maxAgentGenerateResponseBytes is the response cap for POST
+	// /agent/generate. The endpoint returns the agent binary base64-encoded
+	// inside a JSON message, and realistic payloads (for example the bundled
+	// Linux gopher agent) can exceed maxResponseBytes even though the decoded
+	// binary is much smaller.
+	maxAgentGenerateResponseBytes int64 = 64 << 20
 
 	// errorSnippetLimit bounds the response excerpt included in HTTPError.
 	errorSnippetLimit = 200
@@ -190,7 +197,7 @@ func (c *Client) loginLocked(ctx context.Context) error {
 		return fmt.Errorf("adaptix: encode login request: %w", err)
 	}
 
-	resp, err := c.rawRequest(ctx, http.MethodPost, "/login", payload, "")
+	resp, err := c.rawRequest(ctx, http.MethodPost, "/login", payload, "", maxResponseBytes)
 	if err != nil {
 		return err
 	}
@@ -225,7 +232,7 @@ func (c *Client) refreshLocked(ctx context.Context) error {
 		return fmt.Errorf("%w: no refresh token available", ErrAuth)
 	}
 
-	resp, err := c.rawRequest(ctx, http.MethodPost, "/refresh", nil, "Bearer "+c.refreshToken)
+	resp, err := c.rawRequest(ctx, http.MethodPost, "/refresh", nil, "Bearer "+c.refreshToken, maxResponseBytes)
 	if err != nil {
 		return err
 	}
@@ -334,6 +341,13 @@ func jwtExpiry(token string) (time.Time, bool) {
 // *APIError. Otherwise the raw JSON body is decoded into out when out is not
 // nil. Non-2xx responses become *HTTPError with a bounded body snippet.
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
+	return c.doWithLimit(ctx, method, path, in, out, maxResponseBytes)
+}
+
+// doWithLimit is do with a caller-specific response body cap. Most endpoints
+// use maxResponseBytes; /agent/generate uses maxAgentGenerateResponseBytes
+// because its base64-encoded payload is larger than the decoded binary.
+func (c *Client) doWithLimit(ctx context.Context, method, path string, in, out any, limit int64) error {
 	var body []byte
 	if in != nil {
 		var err error
@@ -350,7 +364,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 			return err
 		}
 
-		resp, err := c.rawRequest(ctx, method, path, body, "Bearer "+token)
+		resp, err := c.rawRequest(ctx, method, path, body, "Bearer "+token, limit)
 		if err != nil {
 			return err
 		}
@@ -374,10 +388,10 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	}
 }
 
-// rawRequest sends one HTTP request and reads at most maxOutput+responseHeadroom
-// bytes of the response body. authorization is sent verbatim as the
-// Authorization header when non-empty.
-func (c *Client) rawRequest(ctx context.Context, method, path string, body []byte, authorization string) (response, error) {
+// rawRequest sends one HTTP request and reads at most limit bytes of the
+// response body. authorization is sent verbatim as the Authorization header
+// when non-empty.
+func (c *Client) rawRequest(ctx context.Context, method, path string, body []byte, authorization string, limit int64) (response, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
@@ -400,7 +414,6 @@ func (c *Client) rawRequest(ctx context.Context, method, path string, body []byt
 	}
 	defer httpResp.Body.Close()
 
-	limit := maxResponseBytes
 	data, err := io.ReadAll(io.LimitReader(httpResp.Body, limit+1))
 	if err != nil {
 		return response{}, wrapTransportError(err)

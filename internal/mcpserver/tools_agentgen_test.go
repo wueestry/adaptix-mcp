@@ -1,11 +1,16 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,6 +125,75 @@ func TestGenerateAgentWritesFile(t *testing.T) {
 	}
 	if perm := fileInfo.Mode().Perm(); perm != 0o600 {
 		t.Errorf("file mode after overwrite = %o, want 600", perm)
+	}
+}
+
+func TestGenerateAgentLargePayloadWritesFile(t *testing.T) {
+	// 6.5 MB decoded becomes ~8.67 MB base64 in the /agent/generate response,
+	// exceeding the default 8 MiB response cap.
+	content := bytes.Repeat([]byte{0x7f, 'E', 'L', 'F', 0x00, 0x01, 0x02, 0x03}, 812_500)
+	filename := "large_agent.bin"
+	message := base64.StdEncoding.EncodeToString([]byte(filename)) + ":" +
+		base64.StdEncoding.EncodeToString(content)
+	response, err := json.Marshal(map[string]any{"ok": true, "message": message})
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
+	}
+	if len(response) <= 8<<20 {
+		t.Fatalf("test response length = %d, want > 8 MiB", len(response))
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/endpoint/login", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"access-1","refresh_token":"refresh-1"}`)
+	})
+	mux.HandleFunc("/endpoint/agent/generate", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(response)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	client, err := adaptix.New(config.Config{
+		URL:     srv.URL + "/endpoint",
+		User:    "operator",
+		Pass:    "test-password",
+		Version: "v1.2",
+	})
+	if err != nil {
+		t.Fatalf("adaptix.New() error = %v", err)
+	}
+	outDir := filepath.Join(t.TempDir(), "out")
+	tl := testTools(client, config.Config{OutputDir: outDir})
+
+	res, out, err := tl.generateAgent(context.Background(), nil, generateAgentInput{
+		AgentName:     "gopher",
+		ListenerNames: []string{"smoke-gopher"},
+		Config:        `{"os":"linux"}`,
+	})
+	if err != nil {
+		t.Fatalf("generateAgent() error = %v", err)
+	}
+	sum := sha256.Sum256(content)
+	wantPath := filepath.Join(outDir, filename)
+	wantHash := hex.EncodeToString(sum[:])
+	if out.Path != wantPath || out.Filename != filename || out.Size != len(content) || out.SHA256 != wantHash {
+		t.Errorf("output = %+v, want path=%q filename=%q size=%d sha256=%s",
+			out, wantPath, filename, len(content), wantHash)
+	}
+	got, err := os.ReadFile(wantPath)
+	if err != nil {
+		t.Fatalf("read generated file: %v", err)
+	}
+	if !bytes.Equal(got, content) {
+		t.Error("generated file bytes differ from decoded agent content")
+	}
+	if info, err := os.Stat(wantPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("generated file mode = %v, want 0600 (err=%v)", info, err)
+	}
+	if text := resultText(t, res); !strings.Contains(text, `"sha256":"`+wantHash+`"`) {
+		t.Errorf("result text missing hash: %q", text[:min(len(text), 200)])
 	}
 }
 
