@@ -47,6 +47,41 @@ type fakeAPI struct {
 	generateCalls  []generateCall
 	generateResult *adaptix.GeneratedAgent
 	generateErr    error
+
+	mutationCalls []mutationCall
+	mutationErrs  map[string]error
+	tunnelStartID string
+}
+
+type mutationCall struct {
+	method string
+	arg    any
+}
+
+func (f *fakeAPI) recordMutation(method string, arg any) error {
+	f.mu.Lock()
+	f.mutationCalls = append(f.mutationCalls, mutationCall{method: method, arg: arg})
+	err := f.mutationErrs[method]
+	f.mu.Unlock()
+	if recErr := f.record(method); recErr != nil {
+		return recErr
+	}
+	return err
+}
+
+func (f *fakeAPI) recordTunnelStart(method string, arg any) (string, error) {
+	f.mu.Lock()
+	f.mutationCalls = append(f.mutationCalls, mutationCall{method: method, arg: arg})
+	err := f.mutationErrs[method]
+	id := f.tunnelStartID
+	if id == "" {
+		id = "tunnel-1"
+	}
+	f.mu.Unlock()
+	if recErr := f.record(method); recErr != nil {
+		return "", recErr
+	}
+	return id, err
 }
 
 type taskIDsCall struct {
@@ -205,4 +240,89 @@ func (f *fakeAPI) ListScreenshots(context.Context) ([]map[string]any, error) {
 		return nil, err
 	}
 	return f.screenshots, nil
+}
+
+func (f *fakeAPI) CreateListener(_ context.Context, req adaptix.ListenerConfig) error {
+	return f.recordMutation("CreateListener", req)
+}
+
+func (f *fakeAPI) EditListener(_ context.Context, req adaptix.ListenerConfig) error {
+	return f.recordMutation("EditListener", req)
+}
+
+func (f *fakeAPI) StopListener(_ context.Context, name, listenerType string) error {
+	return f.recordMutation("StopListener", listenerControlCall{name: name, listenerType: listenerType})
+}
+
+func (f *fakeAPI) PauseListener(_ context.Context, name, listenerType string) error {
+	return f.recordMutation("PauseListener", listenerControlCall{name: name, listenerType: listenerType})
+}
+
+func (f *fakeAPI) ResumeListener(_ context.Context, name, listenerType string) error {
+	return f.recordMutation("ResumeListener", listenerControlCall{name: name, listenerType: listenerType})
+}
+
+type listenerControlCall struct {
+	name         string
+	listenerType string
+}
+
+func (f *fakeAPI) AddCredentials(_ context.Context, req adaptix.CredentialsAddRequest) error {
+	return f.recordMutation("AddCredentials", req)
+}
+
+func (f *fakeAPI) EditCredential(_ context.Context, req adaptix.CredentialEditRequest) error {
+	return f.recordMutation("EditCredential", req)
+}
+
+func (f *fakeAPI) RemoveCredentials(_ context.Context, req adaptix.CredentialsRemoveRequest) error {
+	return f.recordMutation("RemoveCredentials", req)
+}
+
+func (f *fakeAPI) SetCredentialTags(_ context.Context, req adaptix.CredentialsSetTagRequest) error {
+	return f.recordMutation("SetCredentialTags", req)
+}
+
+func (f *fakeAPI) AddTargets(_ context.Context, req adaptix.TargetsAddRequest) error {
+	return f.recordMutation("AddTargets", req)
+}
+
+func (f *fakeAPI) EditTarget(_ context.Context, req adaptix.TargetEditRequest) error {
+	return f.recordMutation("EditTarget", req)
+}
+
+func (f *fakeAPI) RemoveTargets(_ context.Context, req adaptix.TargetsRemoveRequest) error {
+	return f.recordMutation("RemoveTargets", req)
+}
+
+func (f *fakeAPI) SetTargetTags(_ context.Context, req adaptix.TargetsSetTagRequest) error {
+	return f.recordMutation("SetTargetTags", req)
+}
+
+func (f *fakeAPI) StartSocks4Tunnel(_ context.Context, req adaptix.Socks4TunnelRequest) (string, error) {
+	return f.recordTunnelStart("StartSocks4Tunnel", req)
+}
+
+func (f *fakeAPI) StartSocks5Tunnel(_ context.Context, req adaptix.Socks5TunnelRequest) (string, error) {
+	return f.recordTunnelStart("StartSocks5Tunnel", req)
+}
+
+func (f *fakeAPI) StartLocalPortForwardTunnel(_ context.Context, req adaptix.LocalPortForwardRequest) (string, error) {
+	return f.recordTunnelStart("StartLocalPortForwardTunnel", req)
+}
+
+func (f *fakeAPI) StartRemotePortForwardTunnel(_ context.Context, req adaptix.RemotePortForwardRequest) (string, error) {
+	return f.recordTunnelStart("StartRemotePortForwardTunnel", req)
+}
+
+func (f *fakeAPI) StopTunnel(_ context.Context, req adaptix.TunnelStopRequest) error {
+	return f.recordMutation("StopTunnel", req)
+}
+
+func (f *fakeAPI) SetTunnelInfo(_ context.Context, req adaptix.TunnelSetInfoRequest) error {
+	return f.recordMutation("SetTunnelInfo", req)
+}
+
+func (f *fakeAPI) CallService(_ context.Context, req adaptix.ServiceCallRequest) error {
+	return f.recordMutation("CallService", req)
 }

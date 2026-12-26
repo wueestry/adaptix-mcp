@@ -138,10 +138,11 @@ func runStdioSession(t *testing.T, bin, rawURL string) string {
 	if err != nil {
 		t.Fatalf("ListTools() error = %v", err)
 	}
-	if len(tools.Tools) != 13 {
-		t.Errorf("ListTools() returned %d tools, want 9 read-only + 4 action tools", len(tools.Tools))
+	if len(tools.Tools) != 33 {
+		t.Errorf("ListTools() returned %d tools, want 9 read-only + 24 action/workspace mutation tools", len(tools.Tools))
 	}
 	foundAgents, foundRun, foundGenerate := false, false, false
+	foundListenerCreate, foundListenerStop := false, false
 	for _, tool := range tools.Tools {
 		switch tool.Name {
 		case "adaptix_list_agents":
@@ -159,6 +160,16 @@ func runStdioSession(t *testing.T, bin, rawURL string) string {
 			if tool.Annotations == nil || tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint {
 				t.Errorf("adaptix_generate_agent annotations = %+v, want readOnly=false destructive=false", tool.Annotations)
 			}
+		case "adaptix_listener_create":
+			foundListenerCreate = true
+			if tool.Annotations == nil || tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint {
+				t.Errorf("adaptix_listener_create annotations = %+v, want readOnly=false destructive=false", tool.Annotations)
+			}
+		case "adaptix_listener_stop":
+			foundListenerStop = true
+			if tool.Annotations == nil || tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint == nil || !*tool.Annotations.DestructiveHint {
+				t.Errorf("adaptix_listener_stop annotations = %+v, want readOnly=false destructive=true", tool.Annotations)
+			}
 		}
 	}
 	if !foundAgents {
@@ -169,6 +180,12 @@ func runStdioSession(t *testing.T, bin, rawURL string) string {
 	}
 	if !foundGenerate {
 		t.Errorf("ListTools() did not include adaptix_generate_agent")
+	}
+	if !foundListenerCreate {
+		t.Errorf("ListTools() did not include adaptix_listener_create")
+	}
+	if !foundListenerStop {
+		t.Errorf("ListTools() did not include adaptix_listener_stop")
 	}
 
 	if err := session.Close(); err != nil && !errors.Is(err, context.Canceled) {
