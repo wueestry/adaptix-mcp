@@ -210,6 +210,11 @@ func New(api API, cfg config.Config, version string) (*mcp.Server, error) {
 	registerTaskControlTools(srv, g, t)
 	registerGenerateAgentTool(srv, g, t)
 	registerWorkspaceTools(srv, g, t)
+	registerListenerMutationTools(srv, g, t)
+	registerCredsMutationTools(srv, g, t)
+	registerTargetsMutationTools(srv, g, t)
+	registerTunnelMutationTools(srv, g, t)
+	registerServiceTools(srv, g, t)
 
 	if err := g.validate(); err != nil {
 		return nil, err

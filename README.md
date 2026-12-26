@@ -6,7 +6,7 @@ An [MCP](https://modelcontextprotocol.io) server for the [AdaptixC2](https://git
 
 ## Status
 
-The server runs over stdio and exposes read-only tools for listing agents, completed tasks, listeners, credentials (masked by default), targets, tunnels, services, downloads and screenshots; action tools `adaptix_run_command`, `adaptix_cancel_tasks`, `adaptix_delete_tasks` and `adaptix_generate_agent`; and the remaining workspace mutation tools will be added in follow-up issues.
+The server runs over stdio and exposes read-only tools for listing agents, completed tasks, listeners, credentials (masked by default), targets, tunnels, services, downloads and screenshots; action tools `adaptix_run_command`, `adaptix_cancel_tasks`, `adaptix_delete_tasks` and `adaptix_generate_agent`; and workspace mutation tools for listeners (`adaptix_listener_create`, `adaptix_listener_edit`, `adaptix_listener_stop`, `adaptix_listener_pause`, `adaptix_listener_resume`), credentials (`adaptix_creds_add`, `adaptix_creds_edit`, `adaptix_creds_remove`, `adaptix_creds_set_tag`), targets (`adaptix_target_add`, `adaptix_target_edit`, `adaptix_target_remove`, `adaptix_target_set_tag`), tunnels (`adaptix_tunnel_start_socks4`, `adaptix_tunnel_start_socks5`, `adaptix_tunnel_start_lportfwd`, `adaptix_tunnel_start_rportfwd`, `adaptix_tunnel_stop`, `adaptix_tunnel_set_info`) and services (`adaptix_service_call`).
 
 ## Requirements
 
@@ -31,7 +31,7 @@ set -a; . ./.env; set +a
 npx @modelcontextprotocol/inspector ./bin/adaptix-mcp
 ```
 
-The Inspector should connect, report the server name `adaptix-mcp` and its version, and list the 13 tools: the 9 read-only tools (`adaptix_list_agents`, `adaptix_get_agent_tasks`, `adaptix_list_listeners`, `adaptix_list_credentials`, `adaptix_list_targets`, `adaptix_list_tunnels`, `adaptix_list_services`, `adaptix_list_downloads`, `adaptix_list_screenshots`) plus `adaptix_run_command`, `adaptix_cancel_tasks`, `adaptix_delete_tasks` and `adaptix_generate_agent`. With `ADAPTIX_READ_ONLY=1` only the 9 read-only tools are listed.
+The Inspector should connect, report the server name `adaptix-mcp` and its version, and list the 33 tools: the 9 read-only tools (`adaptix_list_agents`, `adaptix_get_agent_tasks`, `adaptix_list_listeners`, `adaptix_list_credentials`, `adaptix_list_targets`, `adaptix_list_tunnels`, `adaptix_list_services`, `adaptix_list_downloads`, `adaptix_list_screenshots`), the action tools (`adaptix_run_command`, `adaptix_cancel_tasks`, `adaptix_delete_tasks`, `adaptix_generate_agent`) and the 20 workspace mutation tools listed under Status. With `ADAPTIX_READ_ONLY=1` only the 9 read-only tools are listed; `ADAPTIX_TOOLS` accepts exact tool names and rejects unknown names at startup with the valid tool list.
 
 ## Configuration
 
@@ -61,6 +61,7 @@ Flags take precedence over environment variables. Run `./bin/adaptix-mcp -h` for
 - Credentials embedded in the URL (`https://user:pass@host/...`) are rejected so they cannot end up in logs or error messages.
 - **Generated agent binaries are sensitive.** `adaptix_generate_agent` writes them to `ADAPTIX_OUTPUT_DIR` (created with mode `0700` if missing) as `0600` files named with the validated server filename; path separators, empty or whitespace-padded names, `.`/`..`, control characters and Windows reserved device names are rejected. The default `./out` directory is gitignored, but treat generated payloads like credentials.
 - **Command and task output is not redacted.** Output returned by `adaptix_get_agent_tasks` and `adaptix_run_command` — including command lines, dumps and credential-harvesting module output — can contain passwords, hashes or tokens. Only `adaptix_list_credentials` masks secret values by default; treat command output as sensitive and avoid sharing transcripts carelessly.
+- **Mutation tool results never echo secrets.** `adaptix_creds_add`, `adaptix_creds_edit` and `adaptix_tunnel_start_socks5` send passwords to the teamserver as required but return only counts, identifiers or tunnel ids. Listener `config` and `service_call` `args` are free-form pass-through strings interpreted by the teamserver-side listener/service; they are not logged by the MCP server, but avoid putting reusable secrets in transcripts or issue reports.
 
 ### `adaptix_run_command` caveats
 

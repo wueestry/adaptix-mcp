@@ -27,6 +27,10 @@ var wantReadToolNames = []string{
 
 var wantAllToolNames = []string{
 	"adaptix_cancel_tasks",
+	"adaptix_creds_add",
+	"adaptix_creds_edit",
+	"adaptix_creds_remove",
+	"adaptix_creds_set_tag",
 	"adaptix_delete_tasks",
 	"adaptix_generate_agent",
 	"adaptix_get_agent_tasks",
@@ -38,7 +42,23 @@ var wantAllToolNames = []string{
 	"adaptix_list_services",
 	"adaptix_list_targets",
 	"adaptix_list_tunnels",
+	"adaptix_listener_create",
+	"adaptix_listener_edit",
+	"adaptix_listener_pause",
+	"adaptix_listener_resume",
+	"adaptix_listener_stop",
 	"adaptix_run_command",
+	"adaptix_service_call",
+	"adaptix_target_add",
+	"adaptix_target_edit",
+	"adaptix_target_remove",
+	"adaptix_target_set_tag",
+	"adaptix_tunnel_set_info",
+	"adaptix_tunnel_start_lportfwd",
+	"adaptix_tunnel_start_rportfwd",
+	"adaptix_tunnel_start_socks4",
+	"adaptix_tunnel_start_socks5",
+	"adaptix_tunnel_stop",
 }
 
 func requiredFields(doc map[string]any) map[string]bool {
@@ -50,6 +70,41 @@ func requiredFields(doc map[string]any) map[string]bool {
 		}
 	}
 	return out
+}
+
+func propertySchema(t *testing.T, props map[string]any, name string) map[string]any {
+	t.Helper()
+	p, ok := props[name].(map[string]any)
+	if !ok {
+		t.Fatalf("property %q missing or not an object in schema %v", name, props)
+	}
+	return p
+}
+
+func schemaDescription(v any) string {
+	m, _ := v.(map[string]any)
+	s, _ := m["description"].(string)
+	return s
+}
+
+func assertToolSchema(t *testing.T, toolName string, raw []byte, props map[string]any, req map[string]bool, wantProps, wantRequired, wantOptional []string) {
+	t.Helper()
+	for _, p := range wantProps {
+		ps := propertySchema(t, props, p)
+		if desc, _ := ps["description"].(string); strings.TrimSpace(desc) == "" {
+			t.Errorf("%s schema property %q missing description: %s", toolName, p, raw)
+		}
+	}
+	for _, r := range wantRequired {
+		if !req[r] {
+			t.Errorf("%s schema must require %q: %s", toolName, r, raw)
+		}
+	}
+	for _, o := range wantOptional {
+		if req[o] {
+			t.Errorf("%s schema must not require %q: %s", toolName, o, raw)
+		}
+	}
 }
 
 func connectClient(t *testing.T, srv *mcp.Server) (*mcp.ClientSession, context.Context) {
@@ -120,19 +175,29 @@ func TestNewServerOverInMemoryTransport(t *testing.T) {
 			t.Errorf("tool %q has nil annotations", tool.Name)
 		} else {
 			switch tool.Name {
-			case "adaptix_run_command", "adaptix_cancel_tasks", "adaptix_delete_tasks":
+			case "adaptix_run_command", "adaptix_cancel_tasks", "adaptix_delete_tasks",
+				"adaptix_listener_edit", "adaptix_listener_pause", "adaptix_listener_stop",
+				"adaptix_creds_edit", "adaptix_creds_remove",
+				"adaptix_target_edit", "adaptix_target_remove",
+				"adaptix_tunnel_stop", "adaptix_service_call":
 				if tool.Annotations.ReadOnlyHint {
 					t.Errorf("%s ReadOnlyHint = true, want false", tool.Name)
 				}
 				if tool.Annotations.DestructiveHint == nil || !*tool.Annotations.DestructiveHint {
 					t.Errorf("%s DestructiveHint = %v, want true", tool.Name, tool.Annotations.DestructiveHint)
 				}
-			case "adaptix_generate_agent":
+			case "adaptix_generate_agent",
+				"adaptix_listener_create", "adaptix_listener_resume",
+				"adaptix_creds_add", "adaptix_creds_set_tag",
+				"adaptix_target_add", "adaptix_target_set_tag",
+				"adaptix_tunnel_start_socks4", "adaptix_tunnel_start_socks5",
+				"adaptix_tunnel_start_lportfwd", "adaptix_tunnel_start_rportfwd",
+				"adaptix_tunnel_set_info":
 				if tool.Annotations.ReadOnlyHint {
-					t.Errorf("adaptix_generate_agent ReadOnlyHint = true, want false")
+					t.Errorf("%s ReadOnlyHint = true, want false", tool.Name)
 				}
 				if tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint {
-					t.Errorf("adaptix_generate_agent DestructiveHint = %v, want false", tool.Annotations.DestructiveHint)
+					t.Errorf("%s DestructiveHint = %v, want false", tool.Name, tool.Annotations.DestructiveHint)
 				}
 			default:
 				if !tool.Annotations.ReadOnlyHint {
@@ -203,6 +268,95 @@ func TestNewServerOverInMemoryTransport(t *testing.T) {
 					t.Errorf("adaptix_generate_agent schema must require %q: %s", r, b)
 				}
 			}
+		case "adaptix_listener_create", "adaptix_listener_edit":
+			assertToolSchema(t, tool.Name, b, props, req,
+				[]string{"name", "type", "config"}, []string{"name", "type", "config"}, nil)
+		case "adaptix_listener_stop", "adaptix_listener_pause", "adaptix_listener_resume":
+			assertToolSchema(t, tool.Name, b, props, req,
+				[]string{"name", "type"}, []string{"name", "type"}, nil)
+		case "adaptix_creds_add":
+			assertToolSchema(t, tool.Name, b, props, req,
+				[]string{"creds"}, []string{"creds"}, nil)
+			credsSchema := propertySchema(t, props, "creds")
+			itemProps, _ := credsSchema["items"].(map[string]any)
+			entryProps, _ := itemProps["properties"].(map[string]any)
+			for _, p := range []string{"username", "password", "realm", "type", "tag", "storage", "host", "agent_id"} {
+				if entryProps[p] == nil {
+					t.Errorf("adaptix_creds_add entry schema missing %q property: %s", p, b)
+				}
+			}
+			if desc := schemaDescription(entryProps["password"]); !strings.Contains(desc, "never echoed") {
+				t.Errorf("adaptix_creds_add password description = %q, want secret-handling description", desc)
+			}
+		case "adaptix_creds_edit":
+			assertToolSchema(t, tool.Name, b, props, req,
+				[]string{"cred_id", "username", "password", "realm", "type", "tag", "storage", "host"},
+				[]string{"cred_id", "username", "password", "realm", "type", "tag", "storage", "host"}, nil)
+			if desc := schemaDescription(props["password"]); !strings.Contains(desc, "never echoed") {
+				t.Errorf("adaptix_creds_edit password description = %q, want secret-handling description", desc)
+			}
+			if !strings.Contains(tool.Description, "Full-record replacement") {
+				t.Errorf("adaptix_creds_edit description must document full-record replacement: %q", tool.Description)
+			}
+		case "adaptix_creds_remove":
+			assertToolSchema(t, tool.Name, b, props, req,
+				[]string{"cred_id_array"}, []string{"cred_id_array"}, nil)
+		case "adaptix_creds_set_tag":
+			assertToolSchema(t, tool.Name, b, props, req,
+				[]string{"id_array", "tag"}, []string{"id_array", "tag"}, nil)
+		case "adaptix_target_add":
+			assertToolSchema(t, tool.Name, b, props, req,
+				[]string{"targets"}, []string{"targets"}, nil)
+			targetsSchema := propertySchema(t, props, "targets")
+			itemProps, _ := targetsSchema["items"].(map[string]any)
+			entryProps, _ := itemProps["properties"].(map[string]any)
+			for _, p := range []string{"computer", "domain", "address", "os", "os_desk", "tag", "info", "alive"} {
+				if entryProps[p] == nil {
+					t.Errorf("adaptix_target_add entry schema missing %q property: %s", p, b)
+				}
+			}
+		case "adaptix_target_edit":
+			assertToolSchema(t, tool.Name, b, props, req,
+				[]string{"t_target_id", "t_computer", "t_domain", "t_address", "t_os", "t_os_desk", "t_tag", "t_info", "t_alive"},
+				[]string{"t_target_id", "t_computer", "t_domain", "t_address", "t_os", "t_os_desk", "t_tag", "t_info", "t_alive"}, nil)
+			if !strings.Contains(tool.Description, "Full-record replacement") {
+				t.Errorf("adaptix_target_edit description must document full-record replacement: %q", tool.Description)
+			}
+		case "adaptix_target_remove":
+			assertToolSchema(t, tool.Name, b, props, req,
+				[]string{"target_id_array"}, []string{"target_id_array"}, nil)
+		case "adaptix_target_set_tag":
+			assertToolSchema(t, tool.Name, b, props, req,
+				[]string{"id_array", "tag"}, []string{"id_array", "tag"}, nil)
+		case "adaptix_tunnel_start_socks4":
+			assertToolSchema(t, tool.Name, b, props, req,
+				[]string{"agent_id", "listen", "desc", "l_host", "l_port"},
+				[]string{"agent_id", "listen", "l_host", "l_port"}, []string{"desc"})
+		case "adaptix_tunnel_start_socks5":
+			assertToolSchema(t, tool.Name, b, props, req,
+				[]string{"agent_id", "listen", "desc", "l_host", "l_port", "use_auth", "username", "password"},
+				[]string{"agent_id", "listen", "l_host", "l_port"},
+				[]string{"desc", "use_auth", "username", "password"})
+			if desc := schemaDescription(props["password"]); !strings.Contains(desc, "never echoed") {
+				t.Errorf("adaptix_tunnel_start_socks5 password description = %q, want secret-handling description", desc)
+			}
+		case "adaptix_tunnel_start_lportfwd":
+			assertToolSchema(t, tool.Name, b, props, req,
+				[]string{"agent_id", "listen", "desc", "l_host", "l_port", "t_host", "t_port"},
+				[]string{"agent_id", "listen", "l_host", "l_port", "t_host", "t_port"}, []string{"desc"})
+		case "adaptix_tunnel_start_rportfwd":
+			assertToolSchema(t, tool.Name, b, props, req,
+				[]string{"agent_id", "listen", "desc", "port", "t_host", "t_port"},
+				[]string{"agent_id", "listen", "port", "t_host", "t_port"}, []string{"desc"})
+		case "adaptix_tunnel_stop":
+			assertToolSchema(t, tool.Name, b, props, req,
+				[]string{"p_tunnel_id"}, []string{"p_tunnel_id"}, nil)
+		case "adaptix_tunnel_set_info":
+			assertToolSchema(t, tool.Name, b, props, req,
+				[]string{"p_tunnel_id", "p_info"}, []string{"p_tunnel_id", "p_info"}, nil)
+		case "adaptix_service_call":
+			assertToolSchema(t, tool.Name, b, props, req,
+				[]string{"service", "command", "args"}, []string{"service", "command"}, []string{"args"})
 		}
 	}
 
@@ -288,7 +442,7 @@ func TestUnknownAllowlistToolIsStartupError(t *testing.T) {
 		t.Errorf("New() returned non-nil server alongside error")
 	}
 	msg := err.Error()
-	for _, want := range []string{"not_a_tool", "also_missing", "adaptix_list_agents", "ADAPTIX_TOOLS"} {
+	for _, want := range []string{"not_a_tool", "also_missing", "adaptix_list_agents", "adaptix_listener_create", "ADAPTIX_TOOLS"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("error = %q, want it to contain %q", msg, want)
 		}
