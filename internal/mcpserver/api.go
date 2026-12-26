@@ -11,7 +11,8 @@ import (
 // *adaptix.Client is the production implementation.
 type API interface {
 	ListAgents(ctx context.Context) ([]map[string]any, error)
-	ListCompletedTasks(ctx context.Context, agentID string, limit, offset int) ([]map[string]any, error)
+	ListCompletedTasks(ctx context.Context, agentID string, limit, offset int) ([]adaptix.TaskRecord, error)
+	ExecuteCommand(ctx context.Context, payload adaptix.ExecuteCommandRequest) error
 	ListListeners(ctx context.Context) ([]map[string]any, error)
 	ListCredentials(ctx context.Context) ([]map[string]any, error)
 	ListTargets(ctx context.Context) ([]map[string]any, error)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -18,6 +19,26 @@ const ImplementationName = "adaptix-mcp"
 type tools struct {
 	api API
 	f   *formatter
+
+	// commandTimeout is the default and maximum wait for run_command output
+	// (ADAPTIX_COMMAND_TIMEOUT, hard-capped at 600s).
+	commandTimeout time.Duration
+	// pollInterval is how often run_command polls the completed-task list.
+	// Injectable so tests can run fast.
+	pollInterval time.Duration
+}
+
+func newTools(api API, cfg config.Config) *tools {
+	commandTimeout := cfg.CommandTimeout
+	if commandTimeout <= 0 {
+		commandTimeout = config.DefaultCommandTimeout
+	}
+	return &tools{
+		api:            api,
+		f:              newFormatter(cfg),
+		commandTimeout: commandTimeout,
+		pollInterval:   defaultPollInterval,
+	}
 }
 
 // gate applies ADAPTIX_TOOLS (exact-name allowlist) and ADAPTIX_READ_ONLY
@@ -110,9 +131,10 @@ func New(api API, cfg config.Config, version string) (*mcp.Server, error) {
 	}, nil)
 
 	g := newGate(cfg)
-	t := &tools{api: api, f: newFormatter(cfg)}
+	t := newTools(api, cfg)
 
 	registerAgentTools(srv, g, t)
+	registerCommandTools(srv, g, t)
 	registerWorkspaceTools(srv, g, t)
 
 	if err := g.validate(); err != nil {

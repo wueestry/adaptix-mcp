@@ -138,20 +138,29 @@ func runStdioSession(t *testing.T, bin, rawURL string) string {
 	if err != nil {
 		t.Fatalf("ListTools() error = %v", err)
 	}
-	if len(tools.Tools) != 9 {
-		t.Errorf("ListTools() returned %d tools, want 9 read-only tools", len(tools.Tools))
+	if len(tools.Tools) != 10 {
+		t.Errorf("ListTools() returned %d tools, want 9 read-only tools + adaptix_run_command", len(tools.Tools))
 	}
-	found := false
+	foundAgents, foundRun := false, false
 	for _, tool := range tools.Tools {
-		if tool.Name == "adaptix_list_agents" {
-			found = true
+		switch tool.Name {
+		case "adaptix_list_agents":
+			foundAgents = true
 			if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
 				t.Errorf("adaptix_list_agents ReadOnlyHint = false, want true")
 			}
+		case "adaptix_run_command":
+			foundRun = true
+			if tool.Annotations == nil || tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint == nil || !*tool.Annotations.DestructiveHint {
+				t.Errorf("adaptix_run_command annotations = %+v, want readOnly=false destructive=true", tool.Annotations)
+			}
 		}
 	}
-	if !found {
+	if !foundAgents {
 		t.Errorf("ListTools() did not include adaptix_list_agents")
+	}
+	if !foundRun {
+		t.Errorf("ListTools() did not include adaptix_run_command")
 	}
 
 	if err := session.Close(); err != nil && !errors.Is(err, context.Canceled) {

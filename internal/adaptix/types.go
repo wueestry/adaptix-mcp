@@ -26,3 +26,22 @@ type Envelope struct {
 	OK      bool   `json:"ok"`
 	Message string `json:"message"`
 }
+
+// TaskRecord is a typed completed-task row returned by GET /agent/task/list.
+// Its JSON tags mirror Adaptix's TaskListItem struct in
+// AdaptixServer/core/server/ts_tasks.go.
+type TaskRecord struct {
+	TaskType   int    `json:"a_task_type"`
+	TaskID     string `json:"a_task_id"`
+	AgentID    string `json:"a_id"`
+	Client     string `json:"a_client"`
+	User       string `json:"a_user"`
+	Computer   string `json:"a_computer"`
+	CmdLine    string `json:"a_cmdline"`
+	StartTime  int64  `json:"a_start_time"`
+	FinishTime int64  `json:"a_finish_time"`
+	MsgType    int    `json:"a_msg_type"`
+	Message    string `json:"a_message"`
+	ClearText  string `json:"a_text"`
+	Completed  bool   `json:"a_completed"`
+}

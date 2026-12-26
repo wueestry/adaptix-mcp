@@ -6,7 +6,7 @@ An [MCP](https://modelcontextprotocol.io) server for the [AdaptixC2](https://git
 
 ## Status
 
-The server runs over stdio and exposes read-only tools for listing agents, completed tasks, listeners, credentials (masked by default), targets, tunnels, services, downloads and screenshots. Action and mutation tools are added in follow-up issues.
+The server runs over stdio and exposes read-only tools for listing agents, completed tasks, listeners, credentials (masked by default), targets, tunnels, services, downloads and screenshots, plus `adaptix_run_command` to dispatch an agent command and wait for its output. Remaining action and mutation tools are added in follow-up issues.
 
 ## Requirements
 
@@ -31,7 +31,7 @@ set -a; . ./.env; set +a
 npx @modelcontextprotocol/inspector ./bin/adaptix-mcp
 ```
 
-The Inspector should connect, report the server name `adaptix-mcp` and its version, and list the read-only tools: `adaptix_list_agents`, `adaptix_get_agent_tasks`, `adaptix_list_listeners`, `adaptix_list_credentials`, `adaptix_list_targets`, `adaptix_list_tunnels`, `adaptix_list_services`, `adaptix_list_downloads` and `adaptix_list_screenshots`.
+The Inspector should connect, report the server name `adaptix-mcp` and its version, and list the 9 read-only tools (`adaptix_list_agents`, `adaptix_get_agent_tasks`, `adaptix_list_listeners`, `adaptix_list_credentials`, `adaptix_list_targets`, `adaptix_list_tunnels`, `adaptix_list_services`, `adaptix_list_downloads`, `adaptix_list_screenshots`) plus `adaptix_run_command` (hidden when `ADAPTIX_READ_ONLY=1`).
 
 ## Configuration
 
