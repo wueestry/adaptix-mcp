@@ -29,6 +29,9 @@ type tools struct {
 	// Injectable so tests can run fast.
 	pollInterval time.Duration
 
+	// outputDir is where adaptix_generate_agent writes generated binaries.
+	outputDir string
+
 	// commands tracks per agent+cmdline state used to serialize identical
 	// run_command calls and prevent two calls from claiming the same task.
 	commands *commandTracker
@@ -96,11 +99,16 @@ func newTools(api API, cfg config.Config) *tools {
 	if commandTimeout <= 0 {
 		commandTimeout = config.DefaultCommandTimeout
 	}
+	outputDir := cfg.OutputDir
+	if strings.TrimSpace(outputDir) == "" {
+		outputDir = config.DefaultOutputDir
+	}
 	return &tools{
 		api:            api,
 		f:              newFormatter(cfg),
 		commandTimeout: commandTimeout,
 		pollInterval:   defaultPollInterval,
+		outputDir:      outputDir,
 		commands:       newCommandTracker(),
 	}
 }
@@ -199,6 +207,7 @@ func New(api API, cfg config.Config, version string) (*mcp.Server, error) {
 
 	registerAgentTools(srv, g, t)
 	registerCommandTools(srv, g, t)
+	registerTaskControlTools(srv, g, t)
 	registerWorkspaceTools(srv, g, t)
 
 	if err := g.validate(); err != nil {

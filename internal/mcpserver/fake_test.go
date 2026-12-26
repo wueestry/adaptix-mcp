@@ -38,6 +38,26 @@ type fakeAPI struct {
 
 	executeRequests []adaptix.ExecuteCommandRequest
 	executeErr      error
+
+	cancelCalls []taskIDsCall
+	cancelErr   error
+	deleteCalls []taskIDsCall
+	deleteErr   error
+
+	generateCalls  []generateCall
+	generateResult *adaptix.GeneratedAgent
+	generateErr    error
+}
+
+type taskIDsCall struct {
+	agentID string
+	taskIDs []string
+}
+
+type generateCall struct {
+	agentName     string
+	listenerNames []string
+	config        string
 }
 
 func (f *fakeAPI) record(method string) error {
@@ -98,6 +118,44 @@ func (f *fakeAPI) ExecuteCommand(_ context.Context, payload adaptix.ExecuteComma
 		return err
 	}
 	return executeErr
+}
+
+func (f *fakeAPI) CancelTasks(_ context.Context, agentID string, taskIDs []string) error {
+	f.mu.Lock()
+	f.cancelCalls = append(f.cancelCalls, taskIDsCall{agentID: agentID, taskIDs: append([]string(nil), taskIDs...)})
+	err := f.cancelErr
+	f.mu.Unlock()
+	if recErr := f.record("CancelTasks"); recErr != nil {
+		return recErr
+	}
+	return err
+}
+
+func (f *fakeAPI) DeleteTasks(_ context.Context, agentID string, taskIDs []string) error {
+	f.mu.Lock()
+	f.deleteCalls = append(f.deleteCalls, taskIDsCall{agentID: agentID, taskIDs: append([]string(nil), taskIDs...)})
+	err := f.deleteErr
+	f.mu.Unlock()
+	if recErr := f.record("DeleteTasks"); recErr != nil {
+		return recErr
+	}
+	return err
+}
+
+func (f *fakeAPI) GenerateAgent(_ context.Context, agentName string, listenerNames []string, config string) (*adaptix.GeneratedAgent, error) {
+	f.mu.Lock()
+	f.generateCalls = append(f.generateCalls, generateCall{
+		agentName:     agentName,
+		listenerNames: append([]string(nil), listenerNames...),
+		config:        config,
+	})
+	result := f.generateResult
+	err := f.generateErr
+	f.mu.Unlock()
+	if recErr := f.record("GenerateAgent"); recErr != nil {
+		return nil, recErr
+	}
+	return result, err
 }
 
 func (f *fakeAPI) ListListeners(context.Context) ([]map[string]any, error) {
