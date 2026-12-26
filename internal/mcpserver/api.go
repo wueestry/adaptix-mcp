@@ -26,9 +26,9 @@ type API interface {
 
 	CreateListener(ctx context.Context, req adaptix.ListenerConfig) error
 	EditListener(ctx context.Context, req adaptix.ListenerConfig) error
-	StopListener(ctx context.Context, name, listenerType string) error
-	PauseListener(ctx context.Context, name, listenerType string) error
-	ResumeListener(ctx context.Context, name, listenerType string) error
+	StopListener(ctx context.Context, req adaptix.ListenerControlRequest) error
+	PauseListener(ctx context.Context, req adaptix.ListenerControlRequest) error
+	ResumeListener(ctx context.Context, req adaptix.ListenerControlRequest) error
 
 	AddCredentials(ctx context.Context, req adaptix.CredentialsAddRequest) error
 	EditCredential(ctx context.Context, req adaptix.CredentialEditRequest) error

@@ -57,39 +57,29 @@ type tunnelSetInfoInput struct {
 	Info     string `json:"p_info" jsonschema:"new tunnel info/description string"`
 }
 
-type tunnelStartOutput struct {
+type tunnelMutationOutput struct {
 	Action   string `json:"action"`
 	TunnelID string `json:"tunnel_id"`
 }
 
-type tunnelStopOutput struct {
-	Action   string `json:"action"`
-	TunnelID string `json:"tunnel_id"`
-}
-
-type tunnelSetInfoOutput struct {
-	Action   string `json:"action"`
-	TunnelID string `json:"tunnel_id"`
-}
-
-func (t *tools) tunnelStartSocks5(ctx context.Context, _ *mcp.CallToolRequest, in tunnelSocks5Input) (*mcp.CallToolResult, tunnelStartOutput, error) {
+func (t *tools) tunnelStartSocks5(ctx context.Context, _ *mcp.CallToolRequest, in tunnelSocks5Input) (*mcp.CallToolResult, tunnelMutationOutput, error) {
 	agentID, err := requireMutationString(in.AgentID, "agent_id")
 	if err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
 	lHost, err := requireMutationString(in.LHost, "l_host")
 	if err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
 	if err := validateMutationPort(in.LPort, "l_port"); err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
 	if in.UseAuth {
 		if strings.TrimSpace(in.Username) == "" {
-			return nil, tunnelStartOutput{}, fmt.Errorf("username is required when use_auth is true")
+			return nil, tunnelMutationOutput{}, fmt.Errorf("username is required when use_auth is true")
 		}
 		if strings.TrimSpace(in.Password) == "" {
-			return nil, tunnelStartOutput{}, fmt.Errorf("password is required when use_auth is true")
+			return nil, tunnelMutationOutput{}, fmt.Errorf("password is required when use_auth is true")
 		}
 	}
 	req := adaptix.Socks5TunnelRequest{
@@ -104,23 +94,23 @@ func (t *tools) tunnelStartSocks5(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	id, err := t.api.StartSocks5Tunnel(ctx, req)
 	if err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
-	out := tunnelStartOutput{Action: "started", TunnelID: id}
+	out := tunnelMutationOutput{Action: "started", TunnelID: id}
 	return t.f.result(out), out, nil
 }
 
-func (t *tools) tunnelStartSocks4(ctx context.Context, _ *mcp.CallToolRequest, in tunnelSocks4Input) (*mcp.CallToolResult, tunnelStartOutput, error) {
+func (t *tools) tunnelStartSocks4(ctx context.Context, _ *mcp.CallToolRequest, in tunnelSocks4Input) (*mcp.CallToolResult, tunnelMutationOutput, error) {
 	agentID, err := requireMutationString(in.AgentID, "agent_id")
 	if err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
 	lHost, err := requireMutationString(in.LHost, "l_host")
 	if err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
 	if err := validateMutationPort(in.LPort, "l_port"); err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
 	req := adaptix.Socks4TunnelRequest{
 		AgentID:     agentID,
@@ -131,30 +121,30 @@ func (t *tools) tunnelStartSocks4(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	id, err := t.api.StartSocks4Tunnel(ctx, req)
 	if err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
-	out := tunnelStartOutput{Action: "started", TunnelID: id}
+	out := tunnelMutationOutput{Action: "started", TunnelID: id}
 	return t.f.result(out), out, nil
 }
 
-func (t *tools) tunnelStartLocalPortForward(ctx context.Context, _ *mcp.CallToolRequest, in tunnelLocalPortForwardInput) (*mcp.CallToolResult, tunnelStartOutput, error) {
+func (t *tools) tunnelStartLocalPortForward(ctx context.Context, _ *mcp.CallToolRequest, in tunnelLocalPortForwardInput) (*mcp.CallToolResult, tunnelMutationOutput, error) {
 	agentID, err := requireMutationString(in.AgentID, "agent_id")
 	if err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
 	lHost, err := requireMutationString(in.LHost, "l_host")
 	if err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
 	if err := validateMutationPort(in.LPort, "l_port"); err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
 	tHost, err := requireMutationString(in.THost, "t_host")
 	if err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
 	if err := validateMutationPort(in.TPort, "t_port"); err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
 	req := adaptix.LocalPortForwardRequest{
 		AgentID:     agentID,
@@ -167,26 +157,26 @@ func (t *tools) tunnelStartLocalPortForward(ctx context.Context, _ *mcp.CallTool
 	}
 	id, err := t.api.StartLocalPortForwardTunnel(ctx, req)
 	if err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
-	out := tunnelStartOutput{Action: "started", TunnelID: id}
+	out := tunnelMutationOutput{Action: "started", TunnelID: id}
 	return t.f.result(out), out, nil
 }
 
-func (t *tools) tunnelStartRemotePortForward(ctx context.Context, _ *mcp.CallToolRequest, in tunnelRemotePortForwardInput) (*mcp.CallToolResult, tunnelStartOutput, error) {
+func (t *tools) tunnelStartRemotePortForward(ctx context.Context, _ *mcp.CallToolRequest, in tunnelRemotePortForwardInput) (*mcp.CallToolResult, tunnelMutationOutput, error) {
 	agentID, err := requireMutationString(in.AgentID, "agent_id")
 	if err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
 	if err := validateMutationPort(in.Port, "port"); err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
 	tHost, err := requireMutationString(in.THost, "t_host")
 	if err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
 	if err := validateMutationPort(in.TPort, "t_port"); err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
 	req := adaptix.RemotePortForwardRequest{
 		AgentID:     agentID,
@@ -198,33 +188,33 @@ func (t *tools) tunnelStartRemotePortForward(ctx context.Context, _ *mcp.CallToo
 	}
 	id, err := t.api.StartRemotePortForwardTunnel(ctx, req)
 	if err != nil {
-		return nil, tunnelStartOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
-	out := tunnelStartOutput{Action: "started", TunnelID: id}
+	out := tunnelMutationOutput{Action: "started", TunnelID: id}
 	return t.f.result(out), out, nil
 }
 
-func (t *tools) tunnelStop(ctx context.Context, _ *mcp.CallToolRequest, in tunnelStopInput) (*mcp.CallToolResult, tunnelStopOutput, error) {
+func (t *tools) tunnelStop(ctx context.Context, _ *mcp.CallToolRequest, in tunnelStopInput) (*mcp.CallToolResult, tunnelMutationOutput, error) {
 	tunnelID, err := requireMutationString(in.TunnelID, "p_tunnel_id")
 	if err != nil {
-		return nil, tunnelStopOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
 	if err := t.api.StopTunnel(ctx, adaptix.TunnelStopRequest{TunnelID: tunnelID}); err != nil {
-		return nil, tunnelStopOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
-	out := tunnelStopOutput{Action: "stopped", TunnelID: tunnelID}
+	out := tunnelMutationOutput{Action: "stopped", TunnelID: tunnelID}
 	return t.f.result(out), out, nil
 }
 
-func (t *tools) tunnelSetInfo(ctx context.Context, _ *mcp.CallToolRequest, in tunnelSetInfoInput) (*mcp.CallToolResult, tunnelSetInfoOutput, error) {
+func (t *tools) tunnelSetInfo(ctx context.Context, _ *mcp.CallToolRequest, in tunnelSetInfoInput) (*mcp.CallToolResult, tunnelMutationOutput, error) {
 	tunnelID, err := requireMutationString(in.TunnelID, "p_tunnel_id")
 	if err != nil {
-		return nil, tunnelSetInfoOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
 	if err := t.api.SetTunnelInfo(ctx, adaptix.TunnelSetInfoRequest{TunnelID: tunnelID, Info: in.Info}); err != nil {
-		return nil, tunnelSetInfoOutput{}, err
+		return nil, tunnelMutationOutput{}, err
 	}
-	out := tunnelSetInfoOutput{Action: "info_updated", TunnelID: tunnelID}
+	out := tunnelMutationOutput{Action: "info_updated", TunnelID: tunnelID}
 	return t.f.result(out), out, nil
 }
 

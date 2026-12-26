@@ -73,7 +73,7 @@ func TestListenerMutationTools(t *testing.T) {
 			if err != nil {
 				t.Fatalf("listener %s error = %v", tc.name, err)
 			}
-			want := listenerControlCall{name: "http1", listenerType: "http"}
+			want := adaptix.ListenerControlRequest{Name: "http1", Type: "http"}
 			if got := lastMutationArg(t, fake, tc.method); !reflect.DeepEqual(got, want) {
 				t.Errorf("%s arg = %#v, want %#v", tc.method, got, want)
 			}
@@ -292,9 +292,6 @@ func TestTargetMutationTools(t *testing.T) {
 		if _, _, err := tl.targetAdd(ctx, nil, targetAddInput{}); err == nil {
 			t.Error("targetAdd empty list error = nil, want error")
 		}
-		if _, _, err := tl.targetAdd(ctx, nil, targetAddInput{Targets: []targetAddEntryInput{{}}}); err == nil {
-			t.Error("targetAdd empty entry error = nil, want error")
-		}
 		if _, _, err := tl.targetEdit(ctx, nil, targetEditInput{TargetID: " "}); err == nil {
 			t.Error("targetEdit blank id error = nil, want error")
 		}
@@ -337,7 +334,7 @@ func TestTunnelMutationTools(t *testing.T) {
 	if got := lastMutationArg(t, fake, "StartSocks5Tunnel"); !reflect.DeepEqual(got, wantSocks5) {
 		t.Errorf("StartSocks5Tunnel arg = %#v, want %#v", got, wantSocks5)
 	}
-	if socks5Out != (tunnelStartOutput{Action: "started", TunnelID: "tunnel-xyz"}) {
+	if socks5Out != (tunnelMutationOutput{Action: "started", TunnelID: "tunnel-xyz"}) {
 		t.Errorf("socks5 output = %+v", socks5Out)
 	}
 	text := resultText(t, res)
@@ -404,7 +401,7 @@ func TestTunnelMutationTools(t *testing.T) {
 	if got := lastMutationArg(t, fake, "StopTunnel"); !reflect.DeepEqual(got, wantStop) {
 		t.Errorf("StopTunnel arg = %#v, want %#v", got, wantStop)
 	}
-	if stopOut != (tunnelStopOutput{Action: "stopped", TunnelID: "tunnel-xyz"}) {
+	if stopOut != (tunnelMutationOutput{Action: "stopped", TunnelID: "tunnel-xyz"}) {
 		t.Errorf("stop output = %+v", stopOut)
 	}
 
@@ -416,13 +413,22 @@ func TestTunnelMutationTools(t *testing.T) {
 	if got := lastMutationArg(t, fake, "SetTunnelInfo"); !reflect.DeepEqual(got, wantInfo) {
 		t.Errorf("SetTunnelInfo arg = %#v, want %#v", got, wantInfo)
 	}
-	if infoOut != (tunnelSetInfoOutput{Action: "info_updated", TunnelID: "tunnel-xyz"}) {
+	if infoOut != (tunnelMutationOutput{Action: "info_updated", TunnelID: "tunnel-xyz"}) {
 		t.Errorf("set info output = %+v", infoOut)
 	}
 
 	t.Run("validation", func(t *testing.T) {
+		if _, _, err := tl.tunnelStartSocks5(ctx, nil, tunnelSocks5Input{AgentID: " ", LHost: "h", LPort: 1080}); err == nil {
+			t.Error("socks5 blank agent error = nil, want error")
+		}
+		if _, _, err := tl.tunnelStartSocks5(ctx, nil, tunnelSocks5Input{AgentID: "a", LHost: " ", LPort: 1080}); err == nil {
+			t.Error("socks5 blank l_host error = nil, want error")
+		}
 		if _, _, err := tl.tunnelStartSocks5(ctx, nil, tunnelSocks5Input{AgentID: "a", LHost: "h", LPort: 0}); err == nil {
 			t.Error("socks5 invalid port error = nil, want error")
+		}
+		if _, _, err := tl.tunnelStartSocks5(ctx, nil, tunnelSocks5Input{AgentID: "a", LHost: "h", LPort: 65536}); err == nil {
+			t.Error("socks5 out-of-range port error = nil, want error")
 		}
 		if _, _, err := tl.tunnelStartSocks5(ctx, nil, tunnelSocks5Input{AgentID: "a", LHost: "h", LPort: 1080, UseAuth: true}); err == nil {
 			t.Error("socks5 missing auth error = nil, want error")
@@ -433,8 +439,26 @@ func TestTunnelMutationTools(t *testing.T) {
 		if _, _, err := tl.tunnelStartSocks4(ctx, nil, tunnelSocks4Input{AgentID: "", LHost: "h", LPort: 1080}); err == nil {
 			t.Error("socks4 blank agent error = nil, want error")
 		}
+		if _, _, err := tl.tunnelStartSocks4(ctx, nil, tunnelSocks4Input{AgentID: "a", LHost: "", LPort: 1080}); err == nil {
+			t.Error("socks4 blank l_host error = nil, want error")
+		}
+		if _, _, err := tl.tunnelStartSocks4(ctx, nil, tunnelSocks4Input{AgentID: "a", LHost: "h", LPort: 70000}); err == nil {
+			t.Error("socks4 invalid port error = nil, want error")
+		}
 		if _, _, err := tl.tunnelStartLocalPortForward(ctx, nil, tunnelLocalPortForwardInput{AgentID: "a", LHost: "h", LPort: 1, THost: "", TPort: 2}); err == nil {
 			t.Error("lpf blank t_host error = nil, want error")
+		}
+		if _, _, err := tl.tunnelStartLocalPortForward(ctx, nil, tunnelLocalPortForwardInput{AgentID: "a", LHost: "h", LPort: 0, THost: "t", TPort: 2}); err == nil {
+			t.Error("lpf invalid l_port error = nil, want error")
+		}
+		if _, _, err := tl.tunnelStartLocalPortForward(ctx, nil, tunnelLocalPortForwardInput{AgentID: "a", LHost: "h", LPort: 1, THost: "t", TPort: 0}); err == nil {
+			t.Error("lpf invalid t_port error = nil, want error")
+		}
+		if _, _, err := tl.tunnelStartRemotePortForward(ctx, nil, tunnelRemotePortForwardInput{AgentID: "a", Port: 0, THost: "h", TPort: 1}); err == nil {
+			t.Error("rpf invalid port error = nil, want error")
+		}
+		if _, _, err := tl.tunnelStartRemotePortForward(ctx, nil, tunnelRemotePortForwardInput{AgentID: "a", Port: 1, THost: "", TPort: 2}); err == nil {
+			t.Error("rpf blank t_host error = nil, want error")
 		}
 		if _, _, err := tl.tunnelStartRemotePortForward(ctx, nil, tunnelRemotePortForwardInput{AgentID: "a", Port: 1, THost: "h", TPort: 70000}); err == nil {
 			t.Error("rpf invalid t_port error = nil, want error")

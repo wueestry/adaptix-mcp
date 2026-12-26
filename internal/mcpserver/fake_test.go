@@ -250,21 +250,16 @@ func (f *fakeAPI) EditListener(_ context.Context, req adaptix.ListenerConfig) er
 	return f.recordMutation("EditListener", req)
 }
 
-func (f *fakeAPI) StopListener(_ context.Context, name, listenerType string) error {
-	return f.recordMutation("StopListener", listenerControlCall{name: name, listenerType: listenerType})
+func (f *fakeAPI) StopListener(_ context.Context, req adaptix.ListenerControlRequest) error {
+	return f.recordMutation("StopListener", req)
 }
 
-func (f *fakeAPI) PauseListener(_ context.Context, name, listenerType string) error {
-	return f.recordMutation("PauseListener", listenerControlCall{name: name, listenerType: listenerType})
+func (f *fakeAPI) PauseListener(_ context.Context, req adaptix.ListenerControlRequest) error {
+	return f.recordMutation("PauseListener", req)
 }
 
-func (f *fakeAPI) ResumeListener(_ context.Context, name, listenerType string) error {
-	return f.recordMutation("ResumeListener", listenerControlCall{name: name, listenerType: listenerType})
-}
-
-type listenerControlCall struct {
-	name         string
-	listenerType string
+func (f *fakeAPI) ResumeListener(_ context.Context, req adaptix.ListenerControlRequest) error {
+	return f.recordMutation("ResumeListener", req)
 }
 
 func (f *fakeAPI) AddCredentials(_ context.Context, req adaptix.CredentialsAddRequest) error {

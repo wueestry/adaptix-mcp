@@ -34,3 +34,9 @@ func validateMutationPort(port int, field string) error {
 	}
 	return nil
 }
+
+type tagSetOutput struct {
+	Action  string   `json:"action"`
+	IDArray []string `json:"id_array"`
+	Tag     string   `json:"tag"`
+}

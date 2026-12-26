@@ -47,7 +47,7 @@ func TestWorkspaceMutationRequests(t *testing.T) {
 			wantBody: `{"name":"http1","type":"http","config":"{\"bind\":\"0.0.0.0:443\"}"}`,
 			response: `{"ok":true,"message":"Listener started"}`,
 			call: func(c *Client) error {
-				return c.CreateListener(ctx, ListenerConfig{ListenerName: " http1 ", ConfigType: " http ", Config: `{"bind":"0.0.0.0:443"}`})
+				return c.CreateListener(ctx, ListenerConfig{ListenerName: "http1", ConfigType: "http", Config: `{"bind":"0.0.0.0:443"}`})
 			},
 		},
 		{
@@ -62,28 +62,28 @@ func TestWorkspaceMutationRequests(t *testing.T) {
 		{
 			name:     "listener stop",
 			path:     "/listener/stop",
-			wantBody: `{"name":"http1","type":"http","config":""}`,
+			wantBody: `{"name":"http1","type":"http"}`,
 			response: `{"ok":true,"message":"Listener stopped"}`,
 			call: func(c *Client) error {
-				return c.StopListener(ctx, "http1", "http")
+				return c.StopListener(ctx, ListenerControlRequest{Name: "http1", Type: "http"})
 			},
 		},
 		{
 			name:     "listener pause",
 			path:     "/listener/pause",
-			wantBody: `{"name":"http1","type":"http","config":""}`,
+			wantBody: `{"name":"http1","type":"http"}`,
 			response: `{"ok":true,"message":"Listener paused"}`,
 			call: func(c *Client) error {
-				return c.PauseListener(ctx, "http1", "http")
+				return c.PauseListener(ctx, ListenerControlRequest{Name: "http1", Type: "http"})
 			},
 		},
 		{
 			name:     "listener resume",
 			path:     "/listener/resume",
-			wantBody: `{"name":"http1","type":"http","config":""}`,
+			wantBody: `{"name":"http1","type":"http"}`,
 			response: `{"ok":true,"message":"Listener resumed"}`,
 			call: func(c *Client) error {
-				return c.ResumeListener(ctx, "http1", "http")
+				return c.ResumeListener(ctx, ListenerControlRequest{Name: "http1", Type: "http"})
 			},
 		},
 		{
@@ -105,7 +105,7 @@ func TestWorkspaceMutationRequests(t *testing.T) {
 			response: `{"ok":true,"message":""}`,
 			call: func(c *Client) error {
 				return c.EditCredential(ctx, CredentialEditRequest{
-					CredID: " c1 ", Username: "alice", Password: "newsecret", Realm: "CORP",
+					CredID: "c1", Username: "alice", Password: "newsecret", Realm: "CORP",
 					Type: "plain", Tag: "t2", Storage: "manual", Host: "10.0.0.2",
 				})
 			},
@@ -116,7 +116,7 @@ func TestWorkspaceMutationRequests(t *testing.T) {
 			wantBody: `{"cred_id_array":["c1","c2"]}`,
 			response: `{"ok":true,"message":""}`,
 			call: func(c *Client) error {
-				return c.RemoveCredentials(ctx, CredentialsRemoveRequest{CredIDs: []string{" c1 ", "c2"}})
+				return c.RemoveCredentials(ctx, CredentialsRemoveRequest{CredIDs: []string{"c1", "c2"}})
 			},
 		},
 		{
@@ -125,7 +125,7 @@ func TestWorkspaceMutationRequests(t *testing.T) {
 			wantBody: `{"id_array":["c1","c2"],"tag":"tag1"}`,
 			response: `{"ok":true,"message":""}`,
 			call: func(c *Client) error {
-				return c.SetCredentialTags(ctx, CredentialsSetTagRequest{IDs: []string{"c1", " c2 "}, Tag: "tag1"})
+				return c.SetCredentialTags(ctx, CredentialsSetTagRequest{IDs: []string{"c1", "c2"}, Tag: "tag1"})
 			},
 		},
 		{
@@ -147,7 +147,7 @@ func TestWorkspaceMutationRequests(t *testing.T) {
 			response: `{"ok":true,"message":""}`,
 			call: func(c *Client) error {
 				return c.EditTarget(ctx, TargetEditRequest{
-					TargetID: " t1 ", Computer: "host1", Domain: "corp", Address: "10.0.0.5", OS: 2,
+					TargetID: "t1", Computer: "host1", Domain: "corp", Address: "10.0.0.5", OS: 2,
 					OSDesk: "Linux", Tag: "t2", Info: "info2", Alive: false,
 				})
 			},
@@ -158,7 +158,7 @@ func TestWorkspaceMutationRequests(t *testing.T) {
 			wantBody: `{"target_id_array":["t1","t2"]}`,
 			response: `{"ok":true,"message":""}`,
 			call: func(c *Client) error {
-				return c.RemoveTargets(ctx, TargetsRemoveRequest{TargetIDs: []string{" t1 ", "t2"}})
+				return c.RemoveTargets(ctx, TargetsRemoveRequest{TargetIDs: []string{"t1", "t2"}})
 			},
 		},
 		{
@@ -178,7 +178,7 @@ func TestWorkspaceMutationRequests(t *testing.T) {
 			wantTunnel: "tunnel-socks5",
 			call: func(c *Client) error {
 				id, err := c.StartSocks5Tunnel(ctx, Socks5TunnelRequest{
-					AgentID: " agent-1 ", Listen: true, Description: "socks", LHost: " 127.0.0.1 ",
+					AgentID: "agent-1", Listen: true, Description: "socks", LHost: "127.0.0.1",
 					LPort: 1080, UseAuth: true, Username: "user1", Password: "pass1",
 				})
 				if err == nil && id != "tunnel-socks5" {
@@ -233,7 +233,7 @@ func TestWorkspaceMutationRequests(t *testing.T) {
 			wantBody: `{"p_tunnel_id":"tun-1"}`,
 			response: `{"ok":true,"message":"Tunnel stopped"}`,
 			call: func(c *Client) error {
-				return c.StopTunnel(ctx, TunnelStopRequest{TunnelID: " tun-1 "})
+				return c.StopTunnel(ctx, TunnelStopRequest{TunnelID: "tun-1"})
 			},
 		},
 		{
@@ -242,7 +242,7 @@ func TestWorkspaceMutationRequests(t *testing.T) {
 			wantBody: `{"p_tunnel_id":"tun-1","p_info":"new info"}`,
 			response: `{"ok":true,"message":"Tunnel info updated"}`,
 			call: func(c *Client) error {
-				return c.SetTunnelInfo(ctx, TunnelSetInfoRequest{TunnelID: " tun-1 ", Info: "new info"})
+				return c.SetTunnelInfo(ctx, TunnelSetInfoRequest{TunnelID: "tun-1", Info: "new info"})
 			},
 		},
 		{
@@ -251,7 +251,7 @@ func TestWorkspaceMutationRequests(t *testing.T) {
 			wantBody: `{"service":"svc1","command":"cmd1","args":"{\"x\":1}"}`,
 			response: `{"message":"success","result":"ok"}`,
 			call: func(c *Client) error {
-				return c.CallService(ctx, ServiceCallRequest{Service: " svc1 ", Command: " cmd1 ", Args: `{"x":1}`})
+				return c.CallService(ctx, ServiceCallRequest{Service: "svc1", Command: "cmd1", Args: `{"x":1}`})
 			},
 		},
 	}
@@ -302,77 +302,6 @@ func TestWorkspaceMutationRequests(t *testing.T) {
 	}
 }
 
-func TestWorkspaceMutationValidation(t *testing.T) {
-	ctx := context.Background()
-	client := &Client{}
-	if err := client.CreateListener(ctx, ListenerConfig{ListenerName: " ", ConfigType: "http", Config: "{}"}); err == nil {
-		t.Error("CreateListener blank name error = nil, want error")
-	}
-	if err := client.CreateListener(ctx, ListenerConfig{ListenerName: "l", ConfigType: "http", Config: "  "}); err == nil {
-		t.Error("CreateListener blank config error = nil, want error")
-	}
-	if err := client.EditListener(ctx, ListenerConfig{ListenerName: "l", ConfigType: "", Config: "{}"}); err == nil {
-		t.Error("EditListener blank type error = nil, want error")
-	}
-	if err := client.StopListener(ctx, "", "http"); err == nil {
-		t.Error("StopListener blank name error = nil, want error")
-	}
-	if err := client.AddCredentials(ctx, CredentialsAddRequest{}); err == nil {
-		t.Error("AddCredentials empty list error = nil, want error")
-	}
-	if err := client.EditCredential(ctx, CredentialEditRequest{CredID: " "}); err == nil {
-		t.Error("EditCredential blank id error = nil, want error")
-	}
-	if err := client.RemoveCredentials(ctx, CredentialsRemoveRequest{}); err == nil {
-		t.Error("RemoveCredentials empty ids error = nil, want error")
-	}
-	if err := client.RemoveCredentials(ctx, CredentialsRemoveRequest{CredIDs: []string{"c1", " "}}); err == nil {
-		t.Error("RemoveCredentials blank id error = nil, want error")
-	}
-	if err := client.SetCredentialTags(ctx, CredentialsSetTagRequest{}); err == nil {
-		t.Error("SetCredentialTags empty ids error = nil, want error")
-	}
-	if err := client.AddTargets(ctx, TargetsAddRequest{}); err == nil {
-		t.Error("AddTargets empty list error = nil, want error")
-	}
-	if err := client.EditTarget(ctx, TargetEditRequest{TargetID: " "}); err == nil {
-		t.Error("EditTarget blank id error = nil, want error")
-	}
-	if err := client.RemoveTargets(ctx, TargetsRemoveRequest{}); err == nil {
-		t.Error("RemoveTargets empty ids error = nil, want error")
-	}
-	if err := client.SetTargetTags(ctx, TargetsSetTagRequest{}); err == nil {
-		t.Error("SetTargetTags empty ids error = nil, want error")
-	}
-	if _, err := client.StartSocks5Tunnel(ctx, Socks5TunnelRequest{AgentID: "a", LHost: "h", LPort: 0}); err == nil {
-		t.Error("StartSocks5Tunnel invalid port error = nil, want error")
-	}
-	if _, err := client.StartSocks5Tunnel(ctx, Socks5TunnelRequest{AgentID: "a", LHost: "h", LPort: 1080, UseAuth: true}); err == nil {
-		t.Error("StartSocks5Tunnel missing auth error = nil, want error")
-	}
-	if _, err := client.StartSocks4Tunnel(ctx, Socks4TunnelRequest{AgentID: "a", LHost: "h", LPort: 70000}); err == nil {
-		t.Error("StartSocks4Tunnel invalid port error = nil, want error")
-	}
-	if _, err := client.StartLocalPortForwardTunnel(ctx, LocalPortForwardRequest{AgentID: "a", LHost: "h", LPort: 1, THost: "", TPort: 2}); err == nil {
-		t.Error("StartLocalPortForwardTunnel missing t_host error = nil, want error")
-	}
-	if _, err := client.StartRemotePortForwardTunnel(ctx, RemotePortForwardRequest{AgentID: "a", Port: 1, THost: "h", TPort: 0}); err == nil {
-		t.Error("StartRemotePortForwardTunnel invalid t_port error = nil, want error")
-	}
-	if err := client.StopTunnel(ctx, TunnelStopRequest{}); err == nil {
-		t.Error("StopTunnel blank id error = nil, want error")
-	}
-	if err := client.SetTunnelInfo(ctx, TunnelSetInfoRequest{}); err == nil {
-		t.Error("SetTunnelInfo blank id error = nil, want error")
-	}
-	if err := client.CallService(ctx, ServiceCallRequest{Service: " ", Command: "cmd"}); err == nil {
-		t.Error("CallService blank service error = nil, want error")
-	}
-	if err := client.CallService(ctx, ServiceCallRequest{Service: "svc", Command: " "}); err == nil {
-		t.Error("CallService blank command error = nil, want error")
-	}
-}
-
 func TestWorkspaceMutationAPIErrors(t *testing.T) {
 	ctx := context.Background()
 	newServer := func(t *testing.T, response string) *Client {
@@ -409,9 +338,15 @@ func TestWorkspaceMutationAPIErrors(t *testing.T) {
 	})
 
 	t.Run("unexpected service response", func(t *testing.T) {
-		client := newServer(t, `{"message":"weird"}`)
-		if err := client.CallService(ctx, ServiceCallRequest{Service: "svc", Command: "cmd"}); !errors.Is(err, ErrAPI) {
-			t.Fatalf("error = %v, want ErrAPI", err)
+		for _, response := range []string{
+			`{"message":"weird"}`,
+			`{"message":"success","result":"error"}`,
+			`{"message":"success"}`,
+		} {
+			client := newServer(t, response)
+			if err := client.CallService(ctx, ServiceCallRequest{Service: "svc", Command: "cmd"}); !errors.Is(err, ErrAPI) {
+				t.Fatalf("response %s: error = %v, want ErrAPI", response, err)
+			}
 		}
 	})
 

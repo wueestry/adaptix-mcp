@@ -27,14 +27,14 @@ type targetAddInput struct {
 
 type targetEditInput struct {
 	TargetID string `json:"t_target_id" jsonschema:"target id to edit"`
-	Computer string `json:"t_computer,omitempty" jsonschema:"target computer name (omitted fields are sent as empty/zero values)"`
-	Domain   string `json:"t_domain,omitempty" jsonschema:"target domain or workgroup"`
-	Address  string `json:"t_address,omitempty" jsonschema:"target IP address or hostname"`
-	OS       int    `json:"t_os,omitempty" jsonschema:"numeric OS code"`
-	OSDesk   string `json:"t_os_desk,omitempty" jsonschema:"OS display name"`
-	Tag      string `json:"t_tag,omitempty" jsonschema:"user-defined tag"`
-	Info     string `json:"t_info,omitempty" jsonschema:"free-form target information"`
-	Alive    bool   `json:"t_alive,omitempty" jsonschema:"whether the target is alive"`
+	Computer string `json:"t_computer" jsonschema:"target computer name (full-record replacement; empty string clears)"`
+	Domain   string `json:"t_domain" jsonschema:"target domain or workgroup (full-record replacement; empty string clears)"`
+	Address  string `json:"t_address" jsonschema:"target IP address or hostname (full-record replacement; empty string clears)"`
+	OS       int    `json:"t_os" jsonschema:"numeric OS code (full-record replacement; zero clears)"`
+	OSDesk   string `json:"t_os_desk" jsonschema:"OS display name (full-record replacement; empty string clears)"`
+	Tag      string `json:"t_tag" jsonschema:"user-defined tag (full-record replacement; empty string clears)"`
+	Info     string `json:"t_info" jsonschema:"free-form target information (full-record replacement; empty string clears)"`
+	Alive    bool   `json:"t_alive" jsonschema:"whether the target is alive (full-record replacement; pass current value)"`
 }
 
 type targetRemoveInput struct {
@@ -61,21 +61,12 @@ type targetRemoveOutput struct {
 	TargetIDArray []string `json:"target_id_array"`
 }
 
-type targetSetTagOutput struct {
-	Action  string   `json:"action"`
-	IDArray []string `json:"id_array"`
-	Tag     string   `json:"tag"`
-}
-
 func (t *tools) targetAdd(ctx context.Context, _ *mcp.CallToolRequest, in targetAddInput) (*mcp.CallToolResult, targetAddOutput, error) {
 	if len(in.Targets) == 0 {
 		return nil, targetAddOutput{}, fmt.Errorf("targets must contain at least one entry")
 	}
 	entries := make([]adaptix.TargetAddEntry, 0, len(in.Targets))
-	for i, target := range in.Targets {
-		if strings.TrimSpace(target.Computer) == "" && strings.TrimSpace(target.Address) == "" {
-			return nil, targetAddOutput{}, fmt.Errorf("targets[%d] must include computer or address", i)
-		}
+	for _, target := range in.Targets {
 		entries = append(entries, adaptix.TargetAddEntry{
 			Computer: target.Computer,
 			Domain:   target.Domain,
@@ -129,16 +120,16 @@ func (t *tools) targetRemove(ctx context.Context, _ *mcp.CallToolRequest, in tar
 	return t.f.result(out), out, nil
 }
 
-func (t *tools) targetSetTag(ctx context.Context, _ *mcp.CallToolRequest, in targetSetTagInput) (*mcp.CallToolResult, targetSetTagOutput, error) {
+func (t *tools) targetSetTag(ctx context.Context, _ *mcp.CallToolRequest, in targetSetTagInput) (*mcp.CallToolResult, tagSetOutput, error) {
 	ids, err := normalizeMutationIDs(in.IDArray, "id_array")
 	if err != nil {
-		return nil, targetSetTagOutput{}, err
+		return nil, tagSetOutput{}, err
 	}
 	tag := strings.TrimSpace(in.Tag)
 	if err := t.api.SetTargetTags(ctx, adaptix.TargetsSetTagRequest{TargetIDs: ids, Tag: tag}); err != nil {
-		return nil, targetSetTagOutput{}, err
+		return nil, tagSetOutput{}, err
 	}
-	out := targetSetTagOutput{Action: "tag_set", IDArray: ids, Tag: tag}
+	out := tagSetOutput{Action: "tag_set", IDArray: ids, Tag: tag}
 	return t.f.result(out), out, nil
 }
 
@@ -152,9 +143,9 @@ func registerTargetsMutationTools(srv *mcp.Server, g *gate, t *tools) {
 
 	addTool(srv, g, &mcp.Tool{
 		Name: "adaptix_target_edit",
-		Description: "Edit a target via POST /targets/edit with {t_target_id, t_computer, t_domain, t_address, t_os, " +
-			"t_os_desk, t_tag, t_info, t_alive}. The teamserver replaces the full record; omitted fields are sent as " +
-			"empty/zero values. Destructive: overwrites target data.",
+		Description: "Replace a target via POST /targets/edit with {t_target_id, t_computer, t_domain, t_address, t_os, " +
+			"t_os_desk, t_tag, t_info, t_alive}. Full-record replacement: call adaptix_list_targets first and pass " +
+			"every field explicitly; empty/zero values clear fields. Destructive: overwrites target data.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(true), IdempotentHint: false},
 	}, t.targetEdit)
 

@@ -66,7 +66,7 @@ func (t *tools) listenerEdit(ctx context.Context, _ *mcp.CallToolRequest, in lis
 	return t.f.result(out), out, nil
 }
 
-func (t *tools) listenerControl(ctx context.Context, in listenerControlInput, action string, call func(context.Context, string, string) error) (*mcp.CallToolResult, listenerMutationOutput, error) {
+func (t *tools) listenerControl(ctx context.Context, in listenerControlInput, action string, call func(context.Context, adaptix.ListenerControlRequest) error) (*mcp.CallToolResult, listenerMutationOutput, error) {
 	name, err := requireMutationString(in.Name, "name")
 	if err != nil {
 		return nil, listenerMutationOutput{}, err
@@ -75,7 +75,7 @@ func (t *tools) listenerControl(ctx context.Context, in listenerControlInput, ac
 	if err != nil {
 		return nil, listenerMutationOutput{}, err
 	}
-	if err := call(ctx, name, listenerType); err != nil {
+	if err := call(ctx, adaptix.ListenerControlRequest{Name: name, Type: listenerType}); err != nil {
 		return nil, listenerMutationOutput{}, err
 	}
 	out := listenerMutationOutput{Action: action, Name: name, Type: listenerType}

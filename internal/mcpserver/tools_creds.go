@@ -27,13 +27,13 @@ type credsAddInput struct {
 
 type credsEditInput struct {
 	CredID   string `json:"cred_id" jsonschema:"credential id to edit"`
-	Username string `json:"username,omitempty" jsonschema:"username (omitted fields are sent as empty strings)"`
-	Password string `json:"password,omitempty" jsonschema:"password or secret value; never echoed in results"`
-	Realm    string `json:"realm,omitempty" jsonschema:"authentication realm or domain"`
-	Type     string `json:"type,omitempty" jsonschema:"credential type label"`
-	Tag      string `json:"tag,omitempty" jsonschema:"user-defined tag"`
-	Storage  string `json:"storage,omitempty" jsonschema:"storage source label"`
-	Host     string `json:"host,omitempty" jsonschema:"associated host"`
+	Username string `json:"username" jsonschema:"username (full-record replacement; pass current value, empty string clears)"`
+	Password string `json:"password" jsonschema:"password or secret value (full-record replacement; pass current value, empty string clears; never echoed in results)"`
+	Realm    string `json:"realm" jsonschema:"authentication realm or domain (full-record replacement; empty string clears)"`
+	Type     string `json:"type" jsonschema:"credential type label (full-record replacement; empty string clears)"`
+	Tag      string `json:"tag" jsonschema:"user-defined tag (full-record replacement; empty string clears)"`
+	Storage  string `json:"storage" jsonschema:"storage source label (full-record replacement; empty string clears)"`
+	Host     string `json:"host" jsonschema:"associated host (full-record replacement; empty string clears)"`
 }
 
 type credsRemoveInput struct {
@@ -58,12 +58,6 @@ type credsEditOutput struct {
 type credsRemoveOutput struct {
 	Action      string   `json:"action"`
 	CredIDArray []string `json:"cred_id_array"`
-}
-
-type credsSetTagOutput struct {
-	Action  string   `json:"action"`
-	IDArray []string `json:"id_array"`
-	Tag     string   `json:"tag"`
 }
 
 func (t *tools) credsAdd(ctx context.Context, _ *mcp.CallToolRequest, in credsAddInput) (*mcp.CallToolResult, credsAddOutput, error) {
@@ -125,16 +119,16 @@ func (t *tools) credsRemove(ctx context.Context, _ *mcp.CallToolRequest, in cred
 	return t.f.result(out), out, nil
 }
 
-func (t *tools) credsSetTag(ctx context.Context, _ *mcp.CallToolRequest, in credsSetTagInput) (*mcp.CallToolResult, credsSetTagOutput, error) {
+func (t *tools) credsSetTag(ctx context.Context, _ *mcp.CallToolRequest, in credsSetTagInput) (*mcp.CallToolResult, tagSetOutput, error) {
 	ids, err := normalizeMutationIDs(in.IDArray, "id_array")
 	if err != nil {
-		return nil, credsSetTagOutput{}, err
+		return nil, tagSetOutput{}, err
 	}
 	tag := strings.TrimSpace(in.Tag)
 	if err := t.api.SetCredentialTags(ctx, adaptix.CredentialsSetTagRequest{IDs: ids, Tag: tag}); err != nil {
-		return nil, credsSetTagOutput{}, err
+		return nil, tagSetOutput{}, err
 	}
-	out := credsSetTagOutput{Action: "tag_set", IDArray: ids, Tag: tag}
+	out := tagSetOutput{Action: "tag_set", IDArray: ids, Tag: tag}
 	return t.f.result(out), out, nil
 }
 
@@ -149,9 +143,9 @@ func registerCredsMutationTools(srv *mcp.Server, g *gate, t *tools) {
 
 	addTool(srv, g, &mcp.Tool{
 		Name: "adaptix_creds_edit",
-		Description: "Edit a credential record via POST /creds/edit with {cred_id, username, password, realm, type, tag, " +
-			"storage, host}. The teamserver replaces the full record; omitted fields are sent as empty strings. " +
-			"Passwords are never echoed. Destructive: overwrites credential data.",
+		Description: "Replace a credential record via POST /creds/edit with {cred_id, username, password, realm, type, " +
+			"tag, storage, host}. Full-record replacement: call adaptix_list_credentials first and pass every field " +
+			"explicitly; empty strings clear fields. Passwords are never echoed. Destructive: overwrites credential data.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: boolPtr(true), IdempotentHint: false},
 	}, t.credsEdit)
 

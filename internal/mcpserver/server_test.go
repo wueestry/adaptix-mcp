@@ -291,9 +291,12 @@ func TestNewServerOverInMemoryTransport(t *testing.T) {
 		case "adaptix_creds_edit":
 			assertToolSchema(t, tool.Name, b, props, req,
 				[]string{"cred_id", "username", "password", "realm", "type", "tag", "storage", "host"},
-				[]string{"cred_id"}, []string{"username", "password", "realm", "type", "tag", "storage", "host"})
+				[]string{"cred_id", "username", "password", "realm", "type", "tag", "storage", "host"}, nil)
 			if desc := schemaDescription(props["password"]); !strings.Contains(desc, "never echoed") {
 				t.Errorf("adaptix_creds_edit password description = %q, want secret-handling description", desc)
+			}
+			if !strings.Contains(tool.Description, "Full-record replacement") {
+				t.Errorf("adaptix_creds_edit description must document full-record replacement: %q", tool.Description)
 			}
 		case "adaptix_creds_remove":
 			assertToolSchema(t, tool.Name, b, props, req,
@@ -315,8 +318,10 @@ func TestNewServerOverInMemoryTransport(t *testing.T) {
 		case "adaptix_target_edit":
 			assertToolSchema(t, tool.Name, b, props, req,
 				[]string{"t_target_id", "t_computer", "t_domain", "t_address", "t_os", "t_os_desk", "t_tag", "t_info", "t_alive"},
-				[]string{"t_target_id"},
-				[]string{"t_computer", "t_domain", "t_address", "t_os", "t_os_desk", "t_tag", "t_info", "t_alive"})
+				[]string{"t_target_id", "t_computer", "t_domain", "t_address", "t_os", "t_os_desk", "t_tag", "t_info", "t_alive"}, nil)
+			if !strings.Contains(tool.Description, "Full-record replacement") {
+				t.Errorf("adaptix_target_edit description must document full-record replacement: %q", tool.Description)
+			}
 		case "adaptix_target_remove":
 			assertToolSchema(t, tool.Name, b, props, req,
 				[]string{"target_id_array"}, []string{"target_id_array"}, nil)
