@@ -27,6 +27,11 @@ func TestReadMethodsHitExpectedEndpoints(t *testing.T) {
 		mu.Lock()
 		uris = append(uris, r.Method+" "+r.URL.RequestURI())
 		mu.Unlock()
+		if r.URL.Path == testEndpoint+"/service/list" {
+			// Upstream TcServiceList wraps a JSON-encoded array in a string.
+			writeJSON(w, http.StatusOK, `{"message":"success","services":"[{\"marker\":\"value\"}]"}`)
+			return
+		}
 		writeJSON(w, http.StatusOK, `[{"marker":"value"}]`)
 	})
 	srv, cert := newTLSServer(t, mux)
@@ -104,6 +109,91 @@ func TestListCompletedTasksRejectsEmptyAgentID(t *testing.T) {
 	client := &Client{}
 	if _, err := client.ListCompletedTasks(context.Background(), "  ", 10, 0); err == nil {
 		t.Fatal("ListCompletedTasks with blank agent_id error = nil, want error")
+	}
+}
+
+func TestListServicesWrapperDecoding(t *testing.T) {
+	tests := []struct {
+		name      string
+		body      string
+		wantLen   int
+		wantAPI   string // expected *APIError message when ErrAPI
+		wantError string // expected error substring for non-ErrAPI failures
+	}{
+		{
+			name:    "success wrapper",
+			body:    `{"message":"success","services":"[{\"Name\":\"svc1\",\"AX\":\"print(1)\"},{\"Name\":\"svc2\",\"AX\":\"print(2)\"}]"}`,
+			wantLen: 2,
+		},
+		{
+			name:    "empty array",
+			body:    `{"message":"success","services":"[]"}`,
+			wantLen: 0,
+		},
+		{
+			name:    "empty services string",
+			body:    `{"message":"success","services":""}`,
+			wantLen: 0,
+		},
+		{
+			name:    "error message with detail",
+			body:    `{"message":"error","error":"service listing unavailable"}`,
+			wantAPI: "service listing unavailable",
+		},
+		{
+			name:    "error message without detail",
+			body:    `{"message":"error"}`,
+			wantAPI: "service list failed",
+		},
+		{
+			name:      "malformed services json",
+			body:      `{"message":"success","services":"[not-json"}`,
+			wantError: "decode service list",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc(testEndpoint+"/login", func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, http.StatusOK, `{"access_token":"access-1","refresh_token":"refresh-1"}`)
+			})
+			mux.HandleFunc(testEndpoint+"/service/list", func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, http.StatusOK, tt.body)
+			})
+			srv, cert := newTLSServer(t, mux)
+			client := newTestClient(t, srv, cert)
+
+			got, err := client.ListServices(context.Background())
+			if tt.wantAPI != "" {
+				if !errors.Is(err, ErrAPI) {
+					t.Fatalf("ListServices error = %v, want ErrAPI", err)
+				}
+				var apiErr *APIError
+				if !errors.As(err, &apiErr) || apiErr.Message != tt.wantAPI {
+					t.Fatalf("APIError = %#v, want message %q", apiErr, tt.wantAPI)
+				}
+				return
+			}
+			if tt.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+					t.Fatalf("ListServices error = %v, want substring %q", err, tt.wantError)
+				}
+				if errors.Is(err, ErrAPI) {
+					t.Errorf("ListServices error = %v, malformed services field must not be ErrAPI", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ListServices error = %v", err)
+			}
+			if len(got) != tt.wantLen {
+				t.Errorf("len(services) = %d, want %d", len(got), tt.wantLen)
+			}
+			if tt.wantLen > 0 && got[0]["Name"] != "svc1" {
+				t.Errorf("services[0] = %#v, want Name svc1", got[0])
+			}
+		})
 	}
 }
 

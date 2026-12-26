@@ -89,27 +89,38 @@ func trimUTF8(s string, max int) string {
 	return s[:cut]
 }
 
-// ListMeta is embedded in list outputs and carries the returned item count
-// plus truncation information when items were omitted to respect MaxOutput.
+// ListMeta is embedded in list outputs and carries counts, pagination and
+// truncation information when items were omitted by limit or MaxOutput.
 type ListMeta struct {
-	Count     int    `json:"count" jsonschema:"number of items included in this response"`
-	Truncated bool   `json:"truncated,omitempty" jsonschema:"true when items were omitted to respect the output size limit"`
-	Note      string `json:"note,omitempty" jsonschema:"visible truncation marker and number of omitted items"`
+	Count      int    `json:"count" jsonschema:"number of items included in this response"`
+	Total      int    `json:"total" jsonschema:"total number of matching items in the fetched list before offset, limit and output-size trimming"`
+	NextOffset int    `json:"next_offset,omitempty" jsonschema:"offset to pass to the next call to continue listing; omitted when nothing remains"`
+	Truncated  bool   `json:"truncated,omitempty" jsonschema:"true when items were omitted by limit or output-size trimming"`
+	Note       string `json:"note,omitempty" jsonschema:"visible truncation marker, omitted item count and next offset when available"`
 }
 
-// fitList keeps as many leading items as fit within maxOutput, reserving room
-// for the surrounding JSON and a truncation note. The returned slice is always
-// non-nil so it marshals as [] rather than null.
-func (f *formatter) fitList[T any](items []T) ([]T, ListMeta) {
-	total := len(items)
+// fitList keeps up to limit items (0 means no explicit item cap) as long as
+// they fit within maxOutput, reserving room for the surrounding JSON and a
+// truncation note. items is the candidate slice starting at logical offset
+// baseOffset; total is the number of matching items before offset/limit/size
+// trimming. The returned slice is always non-nil so it marshals as [].
+func (f *formatter) fitList[T any](items []T, total, limit, baseOffset int) ([]T, ListMeta) {
+	if total < 0 {
+		total = 0
+	}
 	budget := f.maxOutput - listEnvelopeOverhead
 	if budget < 0 {
 		budget = 0
 	}
 
+	maxKeep := len(items)
+	if limit > 0 && maxKeep > limit {
+		maxKeep = limit
+	}
+
 	used := 0
 	keep := 0
-	for keep < total {
+	for keep < maxKeep {
 		cost := jsonSize(items[keep])
 		if keep > 0 {
 			cost++ // separating comma inside the JSON array
@@ -124,19 +135,37 @@ func (f *formatter) fitList[T any](items []T) ([]T, ListMeta) {
 	kept := make([]T, 0, keep)
 	kept = append(kept, items[:keep]...)
 
-	meta := ListMeta{Count: keep}
-	if keep < total {
+	meta := ListMeta{Count: keep, Total: total}
+	if keep < len(items) {
 		droppedBytes := 0
-		for i := keep; i < total; i++ {
+		for i := keep; i < len(items); i++ {
 			droppedBytes += jsonSize(items[i])
 			if i > keep {
 				droppedBytes++
 			}
 		}
 		meta.Truncated = true
-		meta.Note = fmt.Sprintf("%s (%d more items omitted)", truncationMarker(droppedBytes), total-keep)
+		meta.NextOffset = baseOffset + keep
+		meta.Note = fmt.Sprintf("%s (%d more items omitted; next offset: %d)",
+			truncationMarker(droppedBytes), len(items)-keep, meta.NextOffset)
 	}
 	return kept, meta
+}
+
+// fitPaged applies a client-side offset and limit to a full list and trims
+// the page to the output size budget.
+func (f *formatter) fitPaged[T any](items []T, limit, offset int) ([]T, ListMeta) {
+	total := len(items)
+	if offset < 0 {
+		offset = 0
+	}
+	page := items
+	if offset >= total {
+		page = items[:0]
+	} else if offset > 0 {
+		page = items[offset:]
+	}
+	return f.fitList(page, total, limit, offset)
 }
 
 func jsonSize(v any) int {

@@ -48,6 +48,7 @@ func TestListAgentsSummary(t *testing.T) {
 			"a_process":     "explorer.exe",
 			"a_pid":         "1234",
 			"a_external_ip": "10.0.0.5",
+			"a_internal_ip": "192.168.1.5",
 			"a_last_tick":   float64(1700000000),
 			"a_mark":        "",
 			"a_tags":        "t1,t2",
@@ -82,8 +83,15 @@ func TestListAgentsSummary(t *testing.T) {
 	a := out.Agents[0]
 	if a.ID != "a1" || a.Name != "beacon" || a.Listener != "http1" || a.Computer != "host1" ||
 		a.User != "alice" || a.Domain != "CORP" || a.OS != "Windows 10" || a.Process != "explorer.exe" ||
-		a.PID != "1234" || a.IP != "10.0.0.5" || a.Last != 1700000000 || !a.Active || a.Mark != "" || a.Tags != "t1,t2" {
+		a.PID != "1234" || a.IP != "10.0.0.5" || a.InternalIP != "192.168.1.5" || a.Last != 1700000000 ||
+		!a.Active || a.Mark != "" || a.Tags != "t1,t2" {
 		t.Errorf("agent summary = %+v", a)
+	}
+	if out.Total != 3 {
+		t.Errorf("out.Total = %d, want 3", out.Total)
+	}
+	if out.Truncated || out.Note != "" || out.NextOffset != 0 {
+		t.Errorf("unexpected truncation metadata: %+v", out.ListMeta)
 	}
 	if out.Agents[1].Active {
 		t.Errorf("Terminated agent %+v reported active", out.Agents[1])
@@ -91,8 +99,8 @@ func TestListAgentsSummary(t *testing.T) {
 	if out.Agents[2].Active {
 		t.Errorf("Inactive agent %+v reported active", out.Agents[2])
 	}
-	if out.Agents[2].IP != "192.168.1.9" {
-		t.Errorf("fallback internal IP = %q, want 192.168.1.9", out.Agents[2].IP)
+	if out.Agents[2].IP != "192.168.1.9" || out.Agents[2].InternalIP != "192.168.1.9" {
+		t.Errorf("fallback internal IP = ip:%q internal_ip:%q, want both 192.168.1.9", out.Agents[2].IP, out.Agents[2].InternalIP)
 	}
 
 	text := resultText(t, res)
@@ -140,8 +148,41 @@ func TestListAgentsLimitClamping(t *testing.T) {
 			if out.Count != tt.want || len(out.Agents) != tt.want {
 				t.Errorf("limit %d returned count=%d len=%d, want %d", tt.limit, out.Count, len(out.Agents), tt.want)
 			}
+			if out.Total != 600 {
+				t.Errorf("Total = %d, want 600 (matching agents before limit)", out.Total)
+			}
+			if !out.Truncated {
+				t.Error("Truncated = false, want true when limit drops agents")
+			}
+			if out.NextOffset != tt.want {
+				t.Errorf("NextOffset = %d, want %d", out.NextOffset, tt.want)
+			}
+			if !strings.Contains(out.Note, "… [truncated") ||
+				!strings.Contains(out.Note, fmt.Sprintf("next offset: %d", tt.want)) {
+				t.Errorf("Note = %q, want truncation marker and next offset %d", out.Note, tt.want)
+			}
 		})
 	}
+
+	t.Run("offset paginates without dropping silently", func(t *testing.T) {
+		_, page1, err := tl.listAgents(ctx, nil, listAgentsInput{Limit: 3})
+		if err != nil {
+			t.Fatalf("listAgents(page1) error = %v", err)
+		}
+		_, page2, err := tl.listAgents(ctx, nil, listAgentsInput{Limit: 3, Offset: page1.NextOffset})
+		if err != nil {
+			t.Fatalf("listAgents(page2) error = %v", err)
+		}
+		if page1.Count != 3 || page2.Count != 3 || page2.Total != 600 {
+			t.Fatalf("page1 count=%d page2 count=%d total=%d, want 3, 3, 600", page1.Count, page2.Count, page2.Total)
+		}
+		if got := []string{page1.Agents[0].ID, page1.Agents[2].ID, page2.Agents[0].ID, page2.Agents[2].ID}; strings.Join(got, ",") != "a000,a002,a003,a005" {
+			t.Errorf("paged IDs = %v, want [a000 a002 a003 a005]", got)
+		}
+		if page2.NextOffset != 6 {
+			t.Errorf("page2.NextOffset = %d, want 6", page2.NextOffset)
+		}
+	})
 }
 
 func TestGetAgentTasksSummaryAndLimits(t *testing.T) {
@@ -238,7 +279,7 @@ func TestListListenersSummary(t *testing.T) {
 	}}
 	tl := testTools(fake, config.Config{})
 
-	res, out, err := tl.listListeners(context.Background(), nil, emptyInput{})
+	res, out, err := tl.listListeners(context.Background(), nil, listInput{})
 	if err != nil {
 		t.Fatalf("listListeners() error = %v", err)
 	}
@@ -257,9 +298,21 @@ func TestListListenersSummary(t *testing.T) {
 	if out.Listeners[1].Name != "minimal" {
 		t.Errorf("minimal listener = %+v", out.Listeners[1])
 	}
+	if out.Total != 2 || out.Truncated {
+		t.Errorf("listener meta = %+v, want Total 2 and no truncation", out.ListMeta)
+	}
 	text := resultText(t, res)
 	if strings.Contains(text, "ignored-config-blob") || strings.Contains(text, "l_name") {
 		t.Errorf("text leaks raw listener fields: %q", text)
+	}
+
+	// offset skips leading items for every read-only list tool.
+	_, page, err := tl.listListeners(context.Background(), nil, listInput{Offset: 1})
+	if err != nil {
+		t.Fatalf("listListeners(offset) error = %v", err)
+	}
+	if page.Count != 1 || len(page.Listeners) != 1 || page.Listeners[0].Name != "minimal" || page.Total != 2 {
+		t.Errorf("offset page = %+v, want only minimal with Total 2", page)
 	}
 }
 
@@ -358,7 +411,7 @@ func TestListTargetsSummary(t *testing.T) {
 	}}
 	tl := testTools(fake, config.Config{})
 
-	res, out, err := tl.listTargets(context.Background(), nil, emptyInput{})
+	res, out, err := tl.listTargets(context.Background(), nil, listInput{})
 	if err != nil {
 		t.Fatalf("listTargets() error = %v", err)
 	}
@@ -402,7 +455,7 @@ func TestListTunnelsSummary(t *testing.T) {
 	}}
 	tl := testTools(fake, config.Config{})
 
-	res, out, err := tl.listTunnels(context.Background(), nil, emptyInput{})
+	res, out, err := tl.listTunnels(context.Background(), nil, listInput{})
 	if err != nil {
 		t.Fatalf("listTunnels() error = %v", err)
 	}
@@ -428,25 +481,32 @@ func TestListTunnelsSummary(t *testing.T) {
 }
 
 func TestListServicesSummary(t *testing.T) {
+	const script = "print('very-secret-ax-script-content')"
 	fake := &fakeAPI{services: []map[string]any{
-		{"Name": "svc1", "AX": "/opt/svc1.axs"},
-		{"name": "svc2", "ax": "/opt/svc2.axs"},
+		// Upstream ServiceInfo.AX holds the AX file contents, not a path.
+		{"Name": "svc1", "AX": script},
+		{"name": "svc2", "ax": "another-whole-script"},
 	}}
 	tl := testTools(fake, config.Config{})
 
-	_, out, err := tl.listServices(context.Background(), nil, emptyInput{})
+	res, out, err := tl.listServices(context.Background(), nil, listInput{})
 	if err != nil {
 		t.Fatalf("listServices() error = %v", err)
 	}
 	if fake.count("ListServices") != 1 {
 		t.Errorf("ListServices calls = %d, want 1", fake.count("ListServices"))
 	}
-	if out.Count != 2 || len(out.Services) != 2 {
+	if out.Count != 2 || len(out.Services) != 2 || out.Total != 2 {
 		t.Fatalf("out = %+v, want two services", out)
 	}
-	if out.Services[0].Name != "svc1" || out.Services[0].AX != "/opt/svc1.axs" ||
-		out.Services[1].Name != "svc2" || out.Services[1].AX != "/opt/svc2.axs" {
+	if out.Services[0].Name != "svc1" || out.Services[1].Name != "svc2" {
 		t.Errorf("services = %+v", out.Services)
+	}
+	text := resultText(t, res)
+	for _, secret := range []string{script, "very-secret-ax-script-content", "another-whole-script", `"AX"`, `"ax"`} {
+		if strings.Contains(text, secret) {
+			t.Errorf("services output leaks AX script content %q: %s", secret, text)
+		}
 	}
 }
 
@@ -469,7 +529,7 @@ func TestListDownloadsSummary(t *testing.T) {
 	}}
 	tl := testTools(fake, config.Config{})
 
-	res, out, err := tl.listDownloads(context.Background(), nil, emptyInput{})
+	res, out, err := tl.listDownloads(context.Background(), nil, listInput{})
 	if err != nil {
 		t.Fatalf("listDownloads() error = %v", err)
 	}
@@ -505,7 +565,7 @@ func TestListScreenshotsSummary(t *testing.T) {
 	}}
 	tl := testTools(fake, config.Config{})
 
-	res, out, err := tl.listScreenshots(context.Background(), nil, emptyInput{})
+	res, out, err := tl.listScreenshots(context.Background(), nil, listInput{})
 	if err != nil {
 		t.Fatalf("listScreenshots() error = %v", err)
 	}
@@ -555,14 +615,21 @@ func TestOutputCapTrimsItemsWithMarker(t *testing.T) {
 	if !out.Truncated {
 		t.Fatal("out.Truncated = false, want true for oversized list")
 	}
+	if out.Total != 30 {
+		t.Errorf("Total = %d, want 30", out.Total)
+	}
 	if out.Count >= 30 || len(out.Agents) == 0 {
 		t.Fatalf("trimmed to %d items, want partial non-empty list", len(out.Agents))
 	}
 	if out.Count != len(out.Agents) {
 		t.Errorf("Count=%d len(Agents)=%d, want equal", out.Count, len(out.Agents))
 	}
-	if !strings.Contains(out.Note, "… [truncated") || !strings.Contains(out.Note, "more items omitted") {
-		t.Errorf("out.Note = %q, want truncation marker and omission count", out.Note)
+	if out.NextOffset != out.Count {
+		t.Errorf("NextOffset = %d, want %d (offset + count)", out.NextOffset, out.Count)
+	}
+	if !strings.Contains(out.Note, "… [truncated") || !strings.Contains(out.Note, "more items omitted") ||
+		!strings.Contains(out.Note, fmt.Sprintf("next offset: %d", out.NextOffset)) {
+		t.Errorf("out.Note = %q, want truncation marker, omission count and next offset", out.Note)
 	}
 
 	text := resultText(t, res)
@@ -574,6 +641,91 @@ func TestOutputCapTrimsItemsWithMarker(t *testing.T) {
 	}
 	if !json.Valid([]byte(text)) {
 		t.Errorf("capped text is not valid JSON: %q", text)
+	}
+
+	// Items cut for size must remain retrievable by following next_offset.
+	seen := make(map[string]bool)
+	for _, a := range out.Agents {
+		seen[a.ID] = true
+	}
+	offset := out.NextOffset
+	pages := 1
+	for offset != 0 {
+		if pages > 100 {
+			t.Fatalf("pagination did not converge after %d pages", pages)
+		}
+		_, page, err := tl.listAgents(context.Background(), nil, listAgentsInput{Limit: 500, Offset: offset})
+		if err != nil {
+			t.Fatalf("listAgents(offset=%d) error = %v", offset, err)
+		}
+		if page.Total != 30 {
+			t.Errorf("page Total = %d, want 30", page.Total)
+		}
+		if len(page.Agents) == 0 {
+			t.Fatal("reached an empty page before pagination completed")
+		}
+		for _, a := range page.Agents {
+			if seen[a.ID] {
+				t.Errorf("agent %s returned on multiple pages", a.ID)
+			}
+			seen[a.ID] = true
+		}
+		if page.NextOffset != 0 && page.NextOffset <= offset {
+			t.Fatalf("NextOffset did not advance: %d -> %d", offset, page.NextOffset)
+		}
+		offset = page.NextOffset
+		pages++
+	}
+	if len(seen) != 30 {
+		t.Errorf("pagination retrieved %d unique agents, want 30", len(seen))
+	}
+	if !seen["agent-29"] {
+		t.Error("last agent not retrievable via next_offset pagination")
+	}
+}
+
+func TestGetAgentTasksPaginationHintWhenTrimmed(t *testing.T) {
+	tasks := make([]map[string]any, 5)
+	for i := range tasks {
+		tasks[i] = map[string]any{
+			"a_task_id":   fmt.Sprintf("task-%d", i),
+			"a_text":      strings.Repeat("A", 400),
+			"a_completed": true,
+		}
+	}
+	fake := &fakeAPI{tasks: tasks}
+	tl := testTools(fake, config.Config{MaxOutput: 1200})
+
+	res, out, err := tl.getAgentTasks(context.Background(), nil, getAgentTasksInput{
+		AgentID: "agent-1",
+		Limit:   25,
+		Offset:  10,
+	})
+	if err != nil {
+		t.Fatalf("getAgentTasks() error = %v", err)
+	}
+	if fake.taskOffset != 10 {
+		t.Errorf("API offset = %d, want 10", fake.taskOffset)
+	}
+	if !out.Truncated {
+		t.Fatal("out.Truncated = false, want true for size-trimmed task output")
+	}
+	if out.Count == 0 || out.Count >= len(tasks) {
+		t.Fatalf("returned %d tasks, want partial page", out.Count)
+	}
+	wantNext := 10 + out.Count
+	if out.NextOffset != wantNext {
+		t.Errorf("NextOffset = %d, want offset + count = %d (not offset + limit)", out.NextOffset, wantNext)
+	}
+	if !strings.Contains(out.Note, fmt.Sprintf("next offset: %d", wantNext)) {
+		t.Errorf("Note = %q, want next offset %d", out.Note, wantNext)
+	}
+	text := resultText(t, res)
+	if len(text) > 1200 {
+		t.Errorf("text length = %d, want <= 1200", len(text))
+	}
+	if !strings.Contains(text, `"next_offset"`) || !strings.Contains(text, fmt.Sprintf(`"next_offset":%d`, wantNext)) {
+		t.Errorf("task result text missing next_offset %d: %q", wantNext, text)
 	}
 }
 

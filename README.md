@@ -59,6 +59,7 @@ Flags take precedence over environment variables. Run `./bin/adaptix-mcp -h` for
 - **Prefer `ADAPTIX_PASS` over `-pass`.** Command line flags are visible to other local users in process listings (e.g. `ps`, `/proc/<pid>/cmdline`). Environment variables avoid that exposure; launchers that can pass a secret another way are even better.
 - **Use `https://` for `ADAPTIX_URL`.** Plain `http://` is accepted for lab setups but logs a startup warning because the operator password is sent unencrypted. Provide `ADAPTIX_CA_CERT` instead of disabling verification with `ADAPTIX_INSECURE_TLS`.
 - Credentials embedded in the URL (`https://user:pass@host/...`) are rejected so they cannot end up in logs or error messages.
+- **Task output is not redacted.** `adaptix_get_agent_tasks` returns command lines, messages and captured output text that can contain passwords, hashes or tokens. Only the credentials listing masks secret values by default (`adaptix_list_credentials`); treat task output as sensitive and avoid sharing transcripts carelessly.
 
 ## Development
 

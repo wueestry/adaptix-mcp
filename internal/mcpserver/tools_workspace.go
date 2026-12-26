@@ -6,7 +6,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-type emptyInput struct{}
+type listInput struct {
+	Offset int `json:"offset,omitempty" jsonschema:"number of items to skip before returning results (default 0); when a response is trimmed, its note reports the next offset"`
+}
 
 type listListenersOutput struct {
 	Listeners []listenerSummary `json:"listeners"`
@@ -26,6 +28,7 @@ type listenerSummary struct {
 
 type listCredentialsInput struct {
 	IncludeSecrets bool `json:"include_secrets,omitempty" jsonschema:"include password values in plain text; default false masks secret values as [redacted]"`
+	Offset         int  `json:"offset,omitempty" jsonschema:"number of credentials to skip before returning results (default 0)"`
 }
 
 type listCredentialsOutput struct {
@@ -92,7 +95,6 @@ type listServicesOutput struct {
 
 type serviceSummary struct {
 	Name string `json:"name"`
-	AX   string `json:"ax,omitempty"`
 }
 
 type listDownloadsOutput struct {
@@ -126,7 +128,7 @@ type screenshotSummary struct {
 	Date     int64  `json:"date,omitempty"`
 }
 
-func (t *tools) listListeners(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, listListenersOutput, error) {
+func (t *tools) listListeners(ctx context.Context, _ *mcp.CallToolRequest, in listInput) (*mcp.CallToolResult, listListenersOutput, error) {
 	raw, err := t.api.ListListeners(ctx)
 	if err != nil {
 		return nil, listListenersOutput{}, err
@@ -144,7 +146,7 @@ func (t *tools) listListeners(ctx context.Context, _ *mcp.CallToolRequest, _ emp
 			Created:   mapInt64(item, "a_create_time", "create_time"),
 		})
 	}
-	kept, meta := t.f.fitList(summaries)
+	kept, meta := t.f.fitPaged(summaries, 0, in.Offset)
 	out := listListenersOutput{Listeners: kept, ListMeta: meta}
 	return t.f.result(out), out, nil
 }
@@ -172,12 +174,12 @@ func (t *tools) listCredentials(ctx context.Context, _ *mcp.CallToolRequest, in 
 			Date:     mapInt64(masked, "c_date", "date"),
 		})
 	}
-	kept, meta := t.f.fitList(summaries)
+	kept, meta := t.f.fitPaged(summaries, 0, in.Offset)
 	out := listCredentialsOutput{Credentials: kept, ListMeta: meta}
 	return t.f.result(out), out, nil
 }
 
-func (t *tools) listTargets(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, listTargetsOutput, error) {
+func (t *tools) listTargets(ctx context.Context, _ *mcp.CallToolRequest, in listInput) (*mcp.CallToolResult, listTargetsOutput, error) {
 	raw, err := t.api.ListTargets(ctx)
 	if err != nil {
 		return nil, listTargetsOutput{}, err
@@ -197,12 +199,12 @@ func (t *tools) listTargets(ctx context.Context, _ *mcp.CallToolRequest, _ empty
 			Agents:   mapStrings(item, "t_agents", "agents"),
 		})
 	}
-	kept, meta := t.f.fitList(summaries)
+	kept, meta := t.f.fitPaged(summaries, 0, in.Offset)
 	out := listTargetsOutput{Targets: kept, ListMeta: meta}
 	return t.f.result(out), out, nil
 }
 
-func (t *tools) listTunnels(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, listTunnelsOutput, error) {
+func (t *tools) listTunnels(ctx context.Context, _ *mcp.CallToolRequest, in listInput) (*mcp.CallToolResult, listTunnelsOutput, error) {
 	raw, err := t.api.ListTunnels(ctx)
 	if err != nil {
 		return nil, listTunnelsOutput{}, err
@@ -232,29 +234,30 @@ func (t *tools) listTunnels(ctx context.Context, _ *mcp.CallToolRequest, _ empty
 			AuthUser:  mapString(item, "p_auth_user", "auth_user"),
 		})
 	}
-	kept, meta := t.f.fitList(summaries)
+	kept, meta := t.f.fitPaged(summaries, 0, in.Offset)
 	out := listTunnelsOutput{Tunnels: kept, ListMeta: meta}
 	return t.f.result(out), out, nil
 }
 
-func (t *tools) listServices(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, listServicesOutput, error) {
+func (t *tools) listServices(ctx context.Context, _ *mcp.CallToolRequest, in listInput) (*mcp.CallToolResult, listServicesOutput, error) {
 	raw, err := t.api.ListServices(ctx)
 	if err != nil {
 		return nil, listServicesOutput{}, err
 	}
 	summaries := make([]serviceSummary, 0, len(raw))
 	for _, item := range raw {
+		// ServiceInfo.AX contains the whole AX script contents, not a path,
+		// so only the service name is exposed.
 		summaries = append(summaries, serviceSummary{
 			Name: mapString(item, "Name", "name", "service", "s_name"),
-			AX:   t.f.text(mapString(item, "AX", "ax", "file")),
 		})
 	}
-	kept, meta := t.f.fitList(summaries)
+	kept, meta := t.f.fitPaged(summaries, 0, in.Offset)
 	out := listServicesOutput{Services: kept, ListMeta: meta}
 	return t.f.result(out), out, nil
 }
 
-func (t *tools) listDownloads(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, listDownloadsOutput, error) {
+func (t *tools) listDownloads(ctx context.Context, _ *mcp.CallToolRequest, in listInput) (*mcp.CallToolResult, listDownloadsOutput, error) {
 	raw, err := t.api.ListDownloads(ctx)
 	if err != nil {
 		return nil, listDownloadsOutput{}, err
@@ -274,12 +277,12 @@ func (t *tools) listDownloads(ctx context.Context, _ *mcp.CallToolRequest, _ emp
 			State:      mapInt(item, "d_state", "state"),
 		})
 	}
-	kept, meta := t.f.fitList(summaries)
+	kept, meta := t.f.fitPaged(summaries, 0, in.Offset)
 	out := listDownloadsOutput{Downloads: kept, ListMeta: meta}
 	return t.f.result(out), out, nil
 }
 
-func (t *tools) listScreenshots(ctx context.Context, _ *mcp.CallToolRequest, _ emptyInput) (*mcp.CallToolResult, listScreenshotsOutput, error) {
+func (t *tools) listScreenshots(ctx context.Context, _ *mcp.CallToolRequest, in listInput) (*mcp.CallToolResult, listScreenshotsOutput, error) {
 	raw, err := t.api.ListScreenshots(ctx)
 	if err != nil {
 		return nil, listScreenshotsOutput{}, err
@@ -294,7 +297,7 @@ func (t *tools) listScreenshots(ctx context.Context, _ *mcp.CallToolRequest, _ e
 			Date:     mapInt64(item, "s_date", "date"),
 		})
 	}
-	kept, meta := t.f.fitList(summaries)
+	kept, meta := t.f.fitPaged(summaries, 0, in.Offset)
 	out := listScreenshotsOutput{Screenshots: kept, ListMeta: meta}
 	return t.f.result(out), out, nil
 }
@@ -303,7 +306,7 @@ func registerWorkspaceTools(srv *mcp.Server, g *gate, t *tools) {
 	addTool(srv, g, &mcp.Tool{
 		Name: "adaptix_list_listeners",
 		Description: "List configured Adaptix listeners with name, type, protocol, bind host/port, agent callback " +
-			"address, status and creation time. Read-only.",
+			"address, status and creation time. Supports offset pagination. Read-only.",
 		Annotations: readOnlyAnnotations(),
 	}, t.listListeners)
 
@@ -311,40 +314,42 @@ func registerWorkspaceTools(srv *mcp.Server, g *gate, t *tools) {
 		Name: "adaptix_list_credentials",
 		Description: "List stored credentials as summaries (id, username, realm, type, tag, storage, agent, host, " +
 			"date). By default password values are masked as [redacted]; pass include_secrets=true to include " +
-			"them. Hash/secret/token-bearing fields are never returned. Read-only.",
+			"them. Hash/secret/token-bearing fields are never returned. Supports offset pagination. Read-only.",
 		Annotations: readOnlyAnnotations(),
 	}, t.listCredentials)
 
 	addTool(srv, g, &mcp.Tool{
 		Name: "adaptix_list_targets",
 		Description: "List stored targets with id, computer, domain, address, OS, tag, alive flag, info, date and " +
-			"linked agent ids. Read-only.",
+			"linked agent ids. Supports offset pagination. Read-only.",
 		Annotations: readOnlyAnnotations(),
 	}, t.listTargets)
 
 	addTool(srv, g, &mcp.Tool{
 		Name: "adaptix_list_tunnels",
 		Description: "List active tunnels with id, agent, computer, username, type, info, status, listen/client " +
-			"addresses and ports, and SOCKS auth username. Tunnel auth passwords are never included. Read-only.",
+			"addresses and ports, and SOCKS auth username. Tunnel auth passwords are never included. Supports " +
+			"offset pagination. Read-only.",
 		Annotations: readOnlyAnnotations(),
 	}, t.listTunnels)
 
 	addTool(srv, g, &mcp.Tool{
-		Name:        "adaptix_list_services",
-		Description: "List registered teamserver services with name and AX script path. Read-only.",
+		Name: "adaptix_list_services",
+		Description: "List registered teamserver services by name. Supports offset pagination. AX script contents " +
+			"are deliberately not returned. Read-only.",
 		Annotations: readOnlyAnnotations(),
 	}, t.listServices)
 
 	addTool(srv, g, &mcp.Tool{
 		Name: "adaptix_list_downloads",
 		Description: "List download metadata (file id, agent id/name, user, computer, remote path, total/received " +
-			"size, date, state). File contents and local paths are not returned. Read-only.",
+			"size, date, state). File contents and local paths are not returned. Supports offset pagination. Read-only.",
 		Annotations: readOnlyAnnotations(),
 	}, t.listDownloads)
 
 	addTool(srv, g, &mcp.Tool{
 		Name:        "adaptix_list_screenshots",
-		Description: "List screenshot metadata (id, user, computer, note, date). Image content is not returned. Read-only.",
+		Description: "List screenshot metadata (id, user, computer, note, date). Image content is not returned. Supports offset pagination. Read-only.",
 		Annotations: readOnlyAnnotations(),
 	}, t.listScreenshots)
 }

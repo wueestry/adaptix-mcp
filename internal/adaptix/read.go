@@ -2,6 +2,7 @@ package adaptix
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -41,8 +42,40 @@ func (c *Client) ListTunnels(ctx context.Context) ([]map[string]any, error) {
 }
 
 // ListServices returns registered services (GET /service/list).
+//
+// Adaptix's TcServiceList handler does not return an array: it returns
+// {"message":"success","services":"<JSON-encoded array>"} (the teamserver
+// JSON-encodes an already-marshaled string). On failure it returns
+// {"message":"error","error":"..."} without an "ok" field, which is mapped to
+// an *APIError here.
 func (c *Client) ListServices(ctx context.Context) ([]map[string]any, error) {
-	return c.list(ctx, "/service/list")
+	var wrapper struct {
+		Message  string `json:"message"`
+		Services string `json:"services"`
+		Error    string `json:"error"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/service/list", nil, &wrapper); err != nil {
+		return nil, err
+	}
+	if strings.EqualFold(wrapper.Message, "error") {
+		msg := wrapper.Error
+		if msg == "" {
+			msg = "service list failed"
+		}
+		return nil, &APIError{Message: msg}
+	}
+
+	if strings.TrimSpace(wrapper.Services) == "" {
+		return []map[string]any{}, nil
+	}
+	var out []map[string]any
+	if err := json.Unmarshal([]byte(wrapper.Services), &out); err != nil {
+		return nil, fmt.Errorf("adaptix: decode service list: %w", err)
+	}
+	if out == nil {
+		out = []map[string]any{}
+	}
+	return out, nil
 }
 
 // ListDownloads returns download metadata (GET /download/list).
